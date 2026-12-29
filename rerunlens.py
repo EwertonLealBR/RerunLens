@@ -163,7 +163,7 @@ def node_failures(lines, gh):
 # Only plain Python node IDs. A space-dash-space can belong to a
 # parameter, so reject a bracket that is still open at that separator.
 PY_ITEM = re.compile(r"(FAILED|ERROR) ([^\s:]+\.py(?:::[^\s:\[\]]+)+(?:\[[^\[\]\s]*\])?)(?: - .+)?")
-PY_COUNT = re.compile(r"([0-9]{1,12}) (failed|passed|errors?|skipped|xfailed|xpassed|warnings?|deselected)")
+PY_COUNT = re.compile(r"([0-9]{1,12}) (failed|passed|errors?|skipped|xfailed|xpassed|warnings?|deselected|subtests passed)")
 PY_TIME = re.compile(r"[0-9]+(?:\.[0-9]+)?s(?: \([0-9]+:[0-9]{2}:[0-9]{2}\))?")
 
 
@@ -172,6 +172,7 @@ def pytest_failures(lines, gh):
     error = "Expected one pytest run with a complete FAILED/ERROR summary. Try without --pytest."
     scope = None
     heading = False
+    details = False
     hits = {}
     totals = []
     observed = {"failed": 0, "error": 0}
@@ -185,6 +186,9 @@ def pytest_failures(lines, gh):
         if not text:
             continue
         if totals:
+            if (gh and hits and n == totals[0] + 1 == len(lines) and CI_TIME.match(message)
+                    and text == "##[error]Process completed with exit code 1."):
+                continue
             raise ValueError(error)
         if re.fullmatch(r"=+ short test summary info =+", text):
             if heading:
@@ -210,9 +214,18 @@ def pytest_failures(lines, gh):
                 raise ValueError(error)
             totals.append(n)
         elif heading:
+            # In CI pytest can include multiline assertions in its final list.
+            # Never count an indented report or a second result as a detail.
+            if details and text.startswith(("  ", " +  ")):
+                stripped = text.lstrip()
+                if (stripped.startswith(("FAILED ", "ERROR ", "SUBFAILED", "==="))
+                        or PY_COUNT.match(stripped)):
+                    raise ValueError(error)
+                continue
             match = PY_ITEM.fullmatch(text)
             if not match:
                 raise ValueError(error)
+            details = text.partition(" - ")[2].startswith(("assert ", "AssertionError: assert "))
             observed[match[1].lower()] += 1
             group = hits.setdefault((prefix, match[1], match[2]), [n, 0])
             group[1] += 1

@@ -546,6 +546,54 @@ class Lens(unittest.TestCase):
         self.path.write_text(self.path.read_text().replace("unit", "other", 1))
         self.cli("--pytest", "--gh", code=2)
 
+    def test_pytest_ci_continuations_and_passing_subtests(self):
+        lines = ["=== short test summary info ===",
+                 "FAILED test_a.py::test_length - AssertionError: assert 1 == 3",
+                 " +  where 3 = len('abc')",
+                 "FAILED test_a.py::test_list - assert [1] == [2]",
+                 "", "  Full diff:", "  - [2]", "  + [1]",
+                 "2 failed, 1 passed, 2 subtests passed in 0.13s"]
+        self.path.write_text("\n".join(lines))
+        report = self.cli("--pytest", "--index")
+        self.assertIn("signals: 2 distinct / 2 hits", report)
+        self.assertIn("\nC2\nC4\n", report)
+        self.assertNotIn("abc", report)
+
+    def test_pytest_github_runner_exit_follows_a_failure(self):
+        prefix = "job\tstep\t2026-12-21T10:10:10.234Z "
+        trailer = "##[error]Process completed with exit code 1."
+        report = ["= short test summary info =", "ERROR t.py::test_db - fixture",
+                  "1 error in 1.1s", trailer]
+        self.path.write_text("\n".join(prefix + x for x in report))
+        result = self.cli("--gh", "--pytest", "--index")
+        self.assertIn("signals: 1 distinct / 1 hits", result)
+        self.assertIn("\nC2\n", result)
+        self.assertIn("C3 C4", result)
+        for rows in (report + [trailer], report + ["new run"], report[:-1] + [trailer + " extra"],
+                     report[:-1] + [trailer.replace("1.", "2.")], ["1 passed in 1.1s", trailer]):
+            with self.subTest(rows=rows):
+                self.path.write_text("\n".join(prefix + x for x in rows))
+                self.cli("--gh", "--pytest", code=2)
+        self.path.write_text("\n".join(report))
+        self.cli("--pytest", code=2)
+
+    def test_pytest_rejects_unattached_details_and_unsupported_subtests(self):
+        header = "= short test summary info ="
+        failed = "FAILED t.py::test_it - assert 1 == 2"
+        total = "1 failed in 0.1s"
+        for rows in ([header, "  details", failed, total],
+                     [header, "FAILED t.py::test_it", "  details", total],
+                     [header, failed, "  FAILED t.py::test_hidden - assert False", total],
+                     [header, failed, "  ERROR t.py::test_hidden - assert False", total],
+                     [header, failed, "SUBFAILED(i=1) t.py::test_sub - assert False", total],
+                     [header, failed, "1 failed, 1 subtests failed in 0.1s"],
+                     [header, failed, "1 failed, 2 subtests passed, 1 subtests passed in 0.1s"],
+                     [header, failed, "  1 passed in 0.4s", total],
+                     [header, failed, total, "  details"]):
+            with self.subTest(rows=rows):
+                self.path.write_text("\n".join(rows))
+                self.cli("--pytest", code=2)
+
     def test_pytest_accepts_single_clean_run_and_rejects_unsupported_reports(self):
         self.path.write_text("..s\n2 passed, 1 skipped in 0.01s\n")
         self.assertIn("signals: 0 distinct", self.cli("--pytest"))

@@ -48,7 +48,7 @@ python -I -B rerunlens.py current.txt --since previous.txt --pytest --index
 
 O programa compara a lista final de FAILED e ERROR pelo tipo de ocorrência e pelo identificador completo do teste, incluindo parâmetros simples. Se `test_read[a]` falhar duas vezes com exceções diferentes, ele aparece uma vez em repeated, com as duas referências de linha. Um ERROR na preparação ou limpeza fica separado de uma verificação marcada como FAILED. Confira a causa nos dois arquivos. Um teste pode sumir da lista por ter sido pulado.
 
-Testado com pytest 9.2. A contagem final deve bater com a lista. Use caminhos .py e identificadores sem espaços ou colchetes aninhados. Para erros de coleta, execuções interrompidas, saída extra após o resumo, formatos personalizados ou registros recusados, consulte o original e tente sem `--pytest`. Texto que imita o relatório pode enganar a leitura. Use `--gh` apenas com um trabalho e uma etapa. Omita `--after`.
+Testado com pytest 9.2. A contagem final deve bater com a lista. O leitor aceita detalhes recuados das asserções na CI e contagens de subtestes aprovados. Com `--gh --pytest`, o arquivo pode terminar com um único aviso do GitHub Actions de código de saída 1, com horário, logo após o resumo com falhas. Use um trabalho e uma etapa por arquivo, com caminhos .py e identificadores sem espaços ou colchetes aninhados. Para subtestes que falharam, erros de coleta, execuções interrompidas, outras saídas após o resumo ou relatórios recusados, consulte o original e tente sem `--pytest`. Texto que imita o relatório pode enganar a leitura. Omita `--after`.
 
 ### Foram os mesmos testes do Node que falharam?
 

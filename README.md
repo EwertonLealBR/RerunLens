@@ -48,7 +48,7 @@ python -I -B rerunlens.py current.txt --since previous.txt --pytest --index
 
 This compares the final FAILED and ERROR entries by outcome and full Python node ID, including simple parameters. If `test_read[a]` fails twice with different exceptions, it shows up once under repeated with two line references. An ERROR in setup or teardown is separate from a FAILED assertion. Check both logs for the cause. A test can disappear because it was skipped.
 
-Tested with pytest 9.2. The final counts must agree with the list. Use ordinary .py paths and IDs without spaces or nested brackets. For collection failures, stopped runs, extra output after the summary, custom reporters or rejected logs, read the original and try without `--pytest`. Report-like text can mislead the reader. Use `--gh` only for a single job and step. Omit `--after`.
+Tested with pytest 9.2. The final counts must agree with the list. Indented assertion details in CI and counts of passing subtests are supported. With `--gh --pytest`, a single timestamped GitHub Actions exit-code-1 annotation can immediately follow a failure summary. It must end the log. Use one job and step per file and ordinary .py IDs without spaces or nested brackets. For failed subtests, collection failures, stopped runs, other output after the summary or unsupported reports, check the original and try without `--pytest`. Report-like text can mislead the reader. Omit `--after`.
 
 ### Did the same Node tests fail?
 
