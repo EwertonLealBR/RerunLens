@@ -18,11 +18,16 @@ SIGNAL = re.compile(
     r"panic:|Traceback \(|E\s{2,}|\[ERROR\]|AssertionError\b|"
     r"thread '[^']+' (?:\(\d+\) )?panicked at\b|"
     r"● (?:Test suite failed to run\b|.* › )|"
-    r"\S+\.go:\d+:\d+:[ \t]+\S|"
     r"\S+\.(?:ts|tsx)\(\d+,\d+\): error |\S+:\d+(?::\d+)?: error)"
     r"|\.\.\. (?:FAIL(?:ED)?|ERROR)\s*$|\b(?:error TS\d+|[a-z]+Error):|\b[1-9]\d* failed\b",
     re.I,
 )
+# A drive letter is the only colon permitted before a Go source location.
+# Match once after stripping indentation, even on very wide whitespace runs.
+GO_LOCATION = re.compile(
+    r"(?!ok(?: +\d+)? +-(?: |$))(?:[a-z]:[\\/])?[^:\r\n\t]+\.go:\d+:\d+:[ \t]+\S", re.I)
+TAP_HEADER = re.compile(r"^\s*not ok\b", re.I)
+TAP_DIRECTIVE = re.compile(r"\s#\s*(?:todo|skip)\b", re.I)
 TOTAL = re.compile(
     r"^\s*(?:[#ℹ]\s*(?:tests|pass|fail|skipped|cancelled|todo)\s+\d+\b|"
     r"Ran \d+ tests?\b|OK(?:\s*\(|\s*$)|FAILED \(|Tests?:\s+\d+|"
@@ -71,9 +76,15 @@ def scan(lines, after=None):
         s = CI_TIME.sub("", SGR.sub("", raw))
         if TOTAL.search(s):
             totals.append(n)
-        elif SIGNAL.search(s):
+        elif SIGNAL.search(s) or GO_LOCATION.match(s.lstrip()):
             group = hits.setdefault(s, [n, 0])
             group[1] += 1
+    # Node reports a failed TODO as "not ok" too. Keep it and its details
+    # available, but surface the actionable TAP headers before pagination.
+    headers = [s for s in hits if TAP_HEADER.match(s)]
+    if any(TAP_DIRECTIVE.search(s) for s in headers):
+        priority = {s: hits[s] for s in headers if not TAP_DIRECTIVE.search(s)}
+        hits = priority | hits
     return hits, totals, start
 
 

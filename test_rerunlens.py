@@ -194,6 +194,49 @@ class Lens(unittest.TestCase):
         unrelated = ["tests.go:32: printed by test", "cart.go:12:4", "renamed.go:1:2:  "]
         self.assertEqual(list(app.scan(data + unrelated)[0]),data)
 
+    def test_go_paths_with_spaces_and_drive_letters(self):
+        rows = [r"C:\build dir\item price.go:2:17: undefined: cost",
+                "cart checkout/prices.go:2:17: undefined: cost",
+                "   preços finais.go:2:17: undefined: cost",
+                "/tmp/go work/main.go:2:17: undefined: cost"]
+        stamp = "2026-12-29T09:00:00.0000000Z "
+        self.path.write_bytes(("\r\n".join(stamp+s for s in rows)).encode())
+        report = self.cli("--index")
+        self.assertIn("4 distinct / 4 hits", report)
+        self.assertNotIn("cost", report)
+        self.assertNotIn("build dir", report)
+        self.assertEqual(list(app.scan(rows)[0]), rows)
+
+    def test_go_mentions_and_incomplete_locations(self):
+        notes = ["ok 3 - prints example.go:2:17: undefined: cost",
+                 "NOTICE: see cart checkout/prices.go:2:17: example",
+                 "cart item.go:2: expected output", "cart item.go:2:1:  ",
+                 "ok - file.go:1:2: ordinary example", " " * 100000 + "end"]
+        self.assertFalse(app.scan(notes)[0])
+        self.assertEqual(len(app.scan(["ok.go:2:4: undefined: a",
+                                      "ok file.go:2:4: undefined: b"])[0]), 2)
+
+    def test_first_tap_page_prioritizes_failures_over_todo_without_dropping_evidence(self):
+        rows = ["not ok 1 - cost # TODO pending", "  error: |-",
+                "not ok 2 - fees # todo", "not ok 3 - wrong currency",
+                "not ok 4 - wrong total", "not ok 5 - later # SKIP",
+                "# fail 2", "# todo 2"]
+        pages = [app.compact(rows, "abc", limit=2, page=p, index=True).splitlines()[2:4]
+                 for p in (1, 2, 3)]
+        self.assertEqual(pages, [["C4", "C5"], ["C1", "C2"], ["C3", "C6"]])
+
+    def test_tap_order_without_directives_is_stable(self):
+        rows = ["error: build", "not ok 2 - look at TODO text", "not ok 3 - # TODOish"]
+        self.assertEqual(app.compact(rows, "abc", index=True).splitlines()[2:5],
+                         ["C1", "C2", "C3"])
+
+    def test_tap_comparison_preserves_counts_and_previous_locations(self):
+        now = ["not ok 1 - a # TODO", "not ok 2 - b", "not ok 2 - b"]
+        old = ["not ok 1 - a # TODO", "not ok 2 - b", "not ok 3 - c"]
+        report = app.compact(now, "abc", ("other", old), index=True)
+        self.assertIn("C2 x1->2\nC1 x1->1", report)
+        self.assertIn("absent: 1 distinct / 1 hits; 0 not shown (page 1)\nP3\n", report)
+
     def test_ci_timestamp_is_not_a_new_failure(self):
         today = "2026-12-29T06:24:00.1234567Z "
         yesterday = "2026-12-28T07:00:00.123Z "
