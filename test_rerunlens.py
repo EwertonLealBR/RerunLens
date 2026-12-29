@@ -613,6 +613,70 @@ class Lens(unittest.TestCase):
                 self.path.write_text(report)
                 self.cli("--pytest",code=2)
 
+    def test_libtest_distinguishes_failure_names_with_identical_totals(self):
+        def log(name, pid):
+            return (f"running 2 tests\ntest a ... ok\ntest {name} ... FAILED\n\nfailures:\n\n"
+                    f"---- {name} stdout ----\nthread '{name}' ({pid}) panicked at src/main.rs:1:2:\n"
+                    f"private message\n\nfailures:\n    {name}\n\n"
+                    "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n"
+                    "error: test failed, to rerun pass `--bin demo`\n")
+        old = self.path.with_name("before.txt")
+        old.write_text(log("left::one", 10))
+        self.path.write_text(log("right::one", 20))
+        args = ["--libtest", "--since", str(old)]
+        report = self.cli(*args)
+        self.assertIn('C3 "FAILED | right::one"', report)
+        self.assertIn('P3 "FAILED | left::one"', report)
+        self.assertIn("repeated: 0 distinct", report)
+        self.assertNotIn("private message", report)
+        old.write_text("compiler line\n" + log("right::one", 42))
+        index = self.cli(*args, "--index")
+        self.assertIn("C3 x1->1 (P4)", index)
+        self.assertNotIn("right", index)
+        self.assertNotIn("private", index)
+
+    def test_libtest_rejects_mixed_incomplete_or_misleading_results(self):
+        good = ("running 1 test\ntest one ... FAILED\n\nfailures:\n\n"
+                "failures:\n    one\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; "
+                "0 measured; 7 filtered out; finished in 1.15s\n")
+        self.path.write_text(good)
+        self.assertIn("signals: 1 distinct", self.cli("--libtest"))
+        for log in [good + good, good.split("test result:")[0], good + "running 2 tests\n",
+                    good + "private output", good.replace("failures:", "", 1),
+                    good.replace("    one", "failures:\n    one"), good.replace("1 failed", "0 failed"),
+                    good.replace("FAILED.", "ok."), good.replace("    one", "    other"),
+                    good.replace("    one", "    one\n    one"), good.replace("    one", ""),
+                    good.replace("test one ... FAILED", "test one ... ok"),
+                    good.replace("1 test", "2 tests"), good.replace("1 test", "9"*5000+" tests"),
+                    good.replace("test one", "test two ... FAILED\ntest one"),
+                    good.replace("0 measured", "1 measured"), good.replace("1.15s", ""),
+                    good.replace("test one", "test one ... ok\ntest one")]:
+            with self.subTest(log=log[:32]):
+                self.path.write_text(log)
+                self.assertNotIn("private", self.cli("--libtest", "--index", code=2))
+        for args in [("--after", "x"), ("--pytest",), ("--nextest",), ("--node-spec",), ("--lines", "1:1")]:
+            self.cli("--libtest", *args, code=2)
+
+    def test_libtest_expected_panic_that_never_happened(self):
+        self.path.write_text("running 1 test\ntest expected - should panic ... FAILED\n"
+                             "failures:\n---- expected stdout ----\nnote: test did not panic as expected\n"
+                             "failures:\n    expected\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; "
+                             "0 measured; 0 filtered out; finished in 0.00s")
+        self.assertIn('C2 "FAILED | expected"', self.cli("--libtest"))
+
+    def test_libtest_clean_counts_skips_and_gh_scope(self):
+        clean = ("running 2 tests\ntest a ... ok\ntest b ... ignored, windows only\n"
+                 "test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 1 filtered out; finished in 0.00s")
+        self.path.write_text(clean)
+        self.assertIn("signals: 0 distinct", self.cli("--libtest"))
+        self.assertIn("status unknown", self.cli("--libtest"))
+        tagged = "\n".join("job\tstep\t2026-09-01T12:34:56Z \x1b[32m" + line + "\x1b[0m" for line in clean.splitlines())
+        self.path.write_text(tagged)
+        self.assertIn("signals: 0 distinct", self.cli("--libtest", "--gh"))
+        self.path.write_text(tagged.replace("job\t", "other\t", 1))
+        self.cli("--libtest", "--gh", code=2)
+        self.path.write_text(clean.replace("a ... ok", "b ... ok"))
+        self.cli("--libtest", code=2)
 
 if __name__ == "__main__":
     unittest.main()

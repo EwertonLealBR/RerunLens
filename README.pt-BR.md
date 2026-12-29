@@ -62,6 +62,18 @@ python -I -B rerunlens.py current.txt --since previous.txt --node-spec --index
 
 Este modo ignora duração, detalhes do erro e outros sinais. Guarde os códigos de saída dos testes. Testado no formato spec em inglês do Node 24. Requer um resumo intacto sem cancelamentos e uma localização e um título com duração por falha informada. Se houver recusa, retire `--node-spec` e consulte os sinais gerais. Combine com `--gh` apenas para um trabalho e uma etapa por arquivo. Omita `--after`.
 
+### Foi outro teste de Rust que falhou desta vez?
+
+Duas execuções podem mostrar `1 failed` e terminar com o mesmo erro do Cargo. Salve um [relatório completo de testes do Rust](https://doc.rust-lang.org/rustc/tests/index.html) por arquivo, por exemplo com `cargo test --bin my_app -- --format pretty`.
+
+~~~sh
+python -I -B rerunlens.py current.txt --since previous.txt --libtest --index
+~~~
+
+O leitor confere os resultados individuais com os totais e a lista final de falhas. Ele compara os nomes dos testes que falharam mesmo quando o identificador da thread muda. A causa pode mudar para o mesmo nome. Remova `--index` para ver os nomes e as últimas linhas, que podem conter dados privados. Confira o código de saída do executor separadamente.
+
+Use o formato pretty em inglês com a captura padrão. Confira se o binário, os filtros e os recursos são os mesmos. Com `--gh`, use um único trabalho e etapa por arquivo. Para vários alvos, testes de documentação, saída resumida, execuções interrompidas ou formatos desconhecidos, remova `--libtest` e examine os originais. Textos que imitam o relatório podem confundir a leitura.
+
 ### Os mesmos testes de Rust falharam no nextest?
 
 Um teste pode terminar em 9º numa execução e em 27º na seguinte. Dois binários podem ter testes com o mesmo nome. Salve uma execução completa do [cargo-nextest](https://nexte.st/docs/reporting/) por arquivo, incluindo a saída de erro. Guarde o código de saída original. Compare a mesma suíte, plataforma e conjunto de recursos.

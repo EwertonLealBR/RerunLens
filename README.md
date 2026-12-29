@@ -62,6 +62,18 @@ python -I -B rerunlens.py current.txt --since previous.txt --node-spec --index
 
 This view ignores timing, error details and other signals. Keep the runner exit codes. Tested with the English Node 24 spec format. It requires an intact summary with no cancellations and one location and timed title per reported failure. If rejected, omit `--node-spec` to inspect the general signals. Use `--gh` only with a single job and step per file. Omit `--after`.
 
+### Did a different Rust test fail this time?
+
+Two runs can both say `1 failed` and end with the same Cargo error. Save one complete [Rust test report](https://doc.rust-lang.org/rustc/tests/index.html) per file, for example from `cargo test --bin my_app -- --format pretty`.
+
+~~~sh
+python -I -B rerunlens.py current.txt --since previous.txt --libtest --index
+~~~
+
+The reader checks the test rows against the counts and final failure list. It matches failed names even if the thread ID changes. A repeated name can have a new cause. Omit `--index` to see names and the tail, which may contain private text. Check the runner exit code separately.
+
+Use English pretty output with default capture. Compare the same binary, filters and features yourself. With `--gh`, use one job and step per file. For multiple targets, doctests, quiet output, interrupted runs or unfamiliar formats, omit `--libtest` and inspect the originals. Text that imitates a report may mislead the reader.
+
 ### Did the same Rust tests fail in nextest?
 
 A test can finish 9th in one run and 27th in the next. A different binary can also have a test with the same name. Save one finished [cargo-nextest run](https://nexte.st/docs/reporting/) per file, including stderr. Keep the runner's exit status. Use the same suite, target and features.
