@@ -10,12 +10,15 @@ import sys
 CAP = 16 * 1024 * 1024
 MAX_ROWS = 200_000
 SGR = re.compile(r"\x1b\[[0-9;:]*m")
+# Strip just the UTC prefix for comparison. Keep indentation and original line references.
+CI_TIME = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z ")
 # These are search hints. A matching line is not necessarily a failed test.
 SIGNAL = re.compile(
     r"^\s*(?:not ok\b|[✖×❌]|--- FAIL:|FAIL(?:ED|URE)?\b|ERROR\b|FATAL\b|"
     r"panic:|Traceback \(|E\s{2,}|\[ERROR\]|AssertionError\b|"
     r"thread '[^']+' (?:\(\d+\) )?panicked at\b|"
     r"● (?:Test suite failed to run\b|.* › )|"
+    r"\S+\.go:\d+:\d+:[ \t]+\S|"
     r"\S+\.(?:ts|tsx)\(\d+,\d+\): error |\S+:\d+(?::\d+)?: error)"
     r"|\.\.\. (?:FAIL(?:ED)?|ERROR)\s*$|\b(?:error TS\d+|[a-z]+Error):|\b[1-9]\d* failed\b",
     re.I,
@@ -65,7 +68,7 @@ def scan(lines, after=None):
         if start == 0 or start == len(lines):
             raise ValueError("Missing section marker or empty section in a log.")
     for n, raw in enumerate(lines[start:], start+1):
-        s = SGR.sub("", raw)
+        s = CI_TIME.sub("", SGR.sub("", raw))
         if TOTAL.search(s):
             totals.append(n)
         elif SIGNAL.search(s):
@@ -74,7 +77,7 @@ def scan(lines, after=None):
     return hits, totals, start
 
 
-def compact(lines, label, baseline=None, limit=8, width=190, page=1, after=None):
+def compact(lines, label, baseline=None, limit=8, width=190, page=1, after=None, *, index=False):
     hits, totals, start = scan(lines, after)
     rows = [f"Current {label} | {len(lines)} lines | status unknown; inspect runner exit separately."]
     if after is not None:
@@ -106,13 +109,17 @@ def compact(lines, label, baseline=None, limit=8, width=190, page=1, after=None)
             qty = f" x{count}" if count>1 else ""
             if title == "repeated":
                 qty = f" x{before[s][1]}->{count}"
-            rows.append(f"{source}{number}{qty} {quoted(s, width)}")
+            ref = f"{source}{number}{qty}"
+            rows.append(ref if index else f"{ref} {quoted(s, width)}")
     rows.append(f"Current summaries: {len(totals)}; {max(0,len(totals)-8)} not shown")
     selected = set(totals[-8:])
     selected.update(range(max(start+1,len(lines)-2),len(lines)+1))
-    rows.append("Summary lines and tail:")
-    for n in sorted(selected):
-        rows.append(f"C{n} {quoted(lines[n-1],width)}")
+    if index:
+        rows.append("Summary lines and tail: " + " ".join(f"C{n}" for n in sorted(selected)))
+    else:
+        rows.append("Summary lines and tail:")
+        for n in sorted(selected):
+            rows.append(f"C{n} {quoted(lines[n-1],width)}")
     rows.append("Heuristic excerpt. C=current, P=previous. Read originals for context or missing diagnostics.")
     return "\n".join(rows)
 
@@ -124,7 +131,10 @@ def main(argv=None):
     parser.add_argument("--after", help="scan only after the last line containing this literal in each log")
     parser.add_argument("--limit", type=int, default=8, help="distinct signals per group (1 to 100)")
     parser.add_argument("--page", type=int, default=1, help="one-based signal page per group")
-    parser.add_argument("--lines", metavar="A:B", help="retrieve an inclusive line range without clipping")
+    view = parser.add_mutually_exclusive_group()
+    view.add_argument("--index", action="store_true", help="omit log text, including summaries and tail")
+    view.add_argument("--peek", metavar="A:B", help="preview up to 8 lines with clipping (requires --expect)")
+    view.add_argument("--lines", metavar="A:B", help="retrieve an inclusive line range without clipping")
     parser.add_argument("--expect", metavar="ID", help="require the 16-character snapshot ID")
     opts = parser.parse_args(argv)
     if opts.after is not None and not opts.after.strip():
@@ -133,22 +143,29 @@ def main(argv=None):
         parser.error("--limit must be 1 to 100")
     if opts.page < 1:
         parser.error("--page must be positive")
-    if opts.lines is not None and (opts.after is not None or opts.since is not None or opts.page != 1 or opts.limit != 8):
+    preview = opts.peek is not None
+    if preview and not opts.expect:
+        parser.error("--peek needs --expect ID from the report")
+    span = opts.peek if preview else opts.lines
+    if span is not None and (opts.after is not None or opts.since is not None or opts.page != 1 or opts.limit != 8):
         parser.error("Use one log without paging for line retrieval")
     try:
         label, lines = read_log(opts.file)
         if opts.expect is not None and opts.expect != label:
             raise ValueError("Snapshot changed. Check the new report before retrieving lines.")
-        if opts.lines is not None:
-            if not re.fullmatch(r"[1-9][0-9]{0,5}:[1-9][0-9]{0,5}", opts.lines):
-                raise ValueError("Use --lines START:END with one-based line numbers.")
-            a,b = map(int, opts.lines.split(":"))
-            if not 1 <= a <= b <= len(lines) or b-a >= 200:
-                raise ValueError("Select 1 to 200 existing lines in order.")
-            report = "\n".join(f"{n} {json.dumps(lines[n-1],ensure_ascii=True)}" for n in range(a,b+1))
+        if span is not None:
+            if not re.fullmatch(r"[1-9][0-9]{0,5}:[1-9][0-9]{0,5}", span):
+                raise ValueError("Use START:END with one-based line numbers.")
+            a, b = map(int, span.split(":"))
+            maximum = 8 if preview else 200
+            if not 1 <= a <= b <= len(lines) or b-a >= maximum:
+                raise ValueError(f"Select 1 to {maximum} existing lines in order.")
+            def render(line):
+                return quoted(line, 190) if preview else json.dumps(line, ensure_ascii=True)
+            report = "\n".join(f"{n} {render(lines[n-1])}" for n in range(a,b+1))
         else:
             previous = read_log(opts.since) if opts.since is not None else None
-            report = compact(lines, label, previous, opts.limit, page=opts.page, after=opts.after)
+            report = compact(lines, label, previous, opts.limit, page=opts.page, after=opts.after, index=opts.index)
     except UnicodeDecodeError:
         parser.error("Expected a UTF-8 log.")
     except OSError:

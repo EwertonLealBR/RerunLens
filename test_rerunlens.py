@@ -148,6 +148,66 @@ class Lens(unittest.TestCase):
         self.assertIn('C20 x1->1 "not ok 20 - price rounding"', summary)
         self.assertIn('291 "  expected two lines, received one"', context)
 
+    def test_no_log_text_in_index(self):
+        old = self.path.with_name("old.txt")
+        old.write_bytes(b"private head\nERROR PRIVATE_OLD\nERROR PRIVATE_BOTH\n")
+        self.path.write_bytes(b"ERROR PRIVATE_NEW\nERROR PRIVATE_BOTH\nERROR PRIVATE_BOTH\n"
+                              b"# fail 1 PRIVATE_TOTAL\nPRIVATE_TAIL\n")
+        report = self.cli("--index", "--since", str(old))
+        for marker in ("\nC1\n", "\nC2 x1->2\n", "\nP2\n", "C4", "C5", "status unknown"):
+            self.assertIn(marker, report)
+        self.assertNotIn("PRIVATE", report)
+        self.assertNotIn("PRIVATE", self.cli("--index"))
+
+    def test_paged_index_no_text(self):
+        self.path.write_bytes(b"PRIVATE_START\nERROR PRIVATE_FIRST\nERROR PRIVATE_SECOND\n")
+        report = self.cli("--after","PRIVATE_START","--index","--limit","1","--page","2")
+        self.assertIn("1 not shown (page 2)\nC3\n", report)
+        self.assertNotIn("PRIVATE", report)
+
+    def test_peek_requires_the_matching_snapshot(self):
+        self.path.write_bytes(("FAIL " + "漢字"*5000 + " \x1b[0mEND\nok\n").encode())
+        label = self.cli("--index").split()[1]
+        preview = self.cli("--peek","1:2","--expect",label)
+        self.assertIn("FAIL ", preview)
+        self.assertIn("[clipped]", preview)
+        self.assertIn("END", preview)
+        self.assertTrue(preview.isascii())
+        self.assertLess(len(preview), 280)
+        self.assertNotIn("\x1b",preview)
+        self.assertIn('2 "ok"',preview)
+        self.cli("--peek","1:1",code=2)
+        self.path.write_bytes(b"ERROR new log\n")
+        self.assertIn("Snapshot changed",self.cli("--peek","1:1","--expect",label,code=2))
+
+    def test_preview_limits_and_incompatibilities(self):
+        self.path.write_bytes(b"ERROR private\n"*9)
+        label = self.cli().split()[1]
+        self.assertEqual(len(self.cli("--peek","1:8","--expect",label).splitlines()),8)
+        for args in [("--peek","1:9"), ("--index","--lines","1:1"), ("--index","--peek","1:1"),
+                     ("--peek","1:1","--since",str(self.path)), ("--peek","1:1","--page","2"),
+                     ("--peek","1:1","--lines","1:1"), ("--peek","0:1"), ("--peek","1:10")]:
+            self.cli(*args,"--expect",label,code=2)
+
+    def test_go_compiler_locations_require_a_column_and_detail(self):
+        data = ["cmd/app.go:9:6: undefined: cart", r".\cart.go:12:8: cannot use price"]
+        unrelated = ["tests.go:32: printed by test", "cart.go:12:4", "renamed.go:1:2:  "]
+        self.assertEqual(list(app.scan(data + unrelated)[0]),data)
+
+    def test_ci_timestamp_is_not_a_new_failure(self):
+        today = "2026-12-29T06:24:00.1234567Z "
+        yesterday = "2026-12-28T07:00:00.123Z "
+        rows = ["--- FAIL: TestCart (0.00s)", "error[E0308]: mismatched types",
+                "   × checkout > amount", "x.ts(5,8): error TS2322: type"]
+        self.path.write_bytes(("\n".join(today+s for s in rows+["# fail 4"])).encode())
+        old=self.path.with_name("previous.log")
+        old.write_bytes(("\n".join(yesterday+s for s in rows)).encode())
+        result=self.cli("--since",str(old))
+        self.assertIn("repeated: 4 distinct / 4 hits",result)
+        self.assertIn("Current summaries: 1",result)
+        self.assertIn(today,self.cli("--peek","1:1","--expect",result.split()[1]))
+        self.assertFalse(app.scan(["2026-12-29T06:24:00.123Znot ok 1 - fixture"])[0])
+
     def test_missing_and_directories(self):
         self.path.unlink()
         self.assertNotIn(str(self.path),self.cli(code=2))
