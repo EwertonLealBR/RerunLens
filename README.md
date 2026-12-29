@@ -38,6 +38,18 @@ python -I -B rerunlens.py current.txt --lines 289:292
 
 C means current, P means previous. Retrieve P lines from previous.txt. Add `--expect ID` using the corresponding 16-character snapshot ID to reject a changed log. If your runner prints unstable timings and then a failure list, use `--after "unexpected results:"` or another literal heading. Each scan starts after its last occurrence, preserving original line numbers. Missing headings fail the command. The section excludes earlier errors, so use it only for comparable sections.
 
+### Did the same Node tests fail?
+
+With the [Node spec reporter](https://nodejs.org/api/test.html#test-reporters), a test may be listed twice and take a different time on each run. Save one complete run per file, for example with `node --test --test-reporter=spec`. Compare the final failure lists.
+
+~~~sh
+python -I -B rerunlens.py current.txt --since previous.txt --node-spec --index
+~~~
+
+`C14 x1->1 (P18)` means the same test appeared once in each list. Compare current line 14 and previous line 18, including the lines below them, to see whether the cause changed. The key is the reported file, line, column and test name. Moving a test changes its key. Identical keys share a count and point to the first occurrence.
+
+This view ignores timing, error details and other signals. Keep the runner exit codes. Tested with the English Node 24 spec format. It requires an intact summary with no cancellations and one location and timed title per reported failure. If rejected, omit `--node-spec` to inspect the general signals. Use `--gh` only with a single job and step per file. Omit `--after`.
+
 ### Compare saved GitHub Actions logs
 
 If you saved output from [`gh run view --log` or `--log-failed`](https://cli.github.com/manual/gh_run_view), use `--gh` on the index. RerunLens reads local files only. It does not run `gh` or need GitHub credentials.

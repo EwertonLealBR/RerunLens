@@ -38,6 +38,18 @@ python -I -B rerunlens.py current.txt --lines 289:292
 
 C indica o arquivo atual e P o anterior. Consulte linhas P em previous.txt. Acrescente `--expect ID` com o identificador de 16 caracteres do arquivo correspondente para recusar uma leitura se ele mudou. Quando houver variação de tempo e uma lista final de falhas, use `--after "unexpected results:"` ou outro título literal. A leitura começa depois da última ocorrência em cada arquivo e preserva a numeração original. O comando falha se faltar o título. Essa opção exclui os erros anteriores ao título, então use apenas em seções comparáveis.
 
+### Foram os mesmos testes do Node que falharam?
+
+No [formato spec do Node](https://nodejs.org/api/test.html#test-reporters), o mesmo teste pode aparecer duas vezes e ter uma duração diferente a cada execução. Salve uma execução completa por arquivo, por exemplo com `node --test --test-reporter=spec`. Compare as listas finais de falhas.
+
+~~~sh
+python -I -B rerunlens.py current.txt --since previous.txt --node-spec --index
+~~~
+
+`C14 x1->1 (P18)` indica que o mesmo teste apareceu uma vez em cada lista. Compare a linha 14 do arquivo atual e a linha 18 do anterior, incluindo as linhas seguintes, para ver se a causa mudou. O agrupamento usa arquivo, linha, coluna e nome do teste. Mover o teste muda sua identificação. Entradas idênticas compartilham uma contagem e apontam para a primeira ocorrência.
+
+Este modo ignora duração, detalhes do erro e outros sinais. Guarde os códigos de saída dos testes. Testado no formato spec em inglês do Node 24. Requer um resumo intacto sem cancelamentos e uma localização e um título com duração por falha informada. Se houver recusa, retire `--node-spec` e consulte os sinais gerais. Combine com `--gh` apenas para um trabalho e uma etapa por arquivo. Omita `--after`.
+
 ### Compare logs salvos do GitHub Actions
 
 Se você salvou a saída de [`gh run view --log` ou `--log-failed`](https://cli.github.com/manual/gh_run_view), use `--gh` no índice. O RerunLens só lê arquivos locais. Ele não executa o `gh` nem precisa de credenciais do GitHub.

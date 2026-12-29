@@ -316,6 +316,107 @@ class Lens(unittest.TestCase):
         self.assertIn("C3", self.cli("--gh","--index","--after","BEGIN"))
         self.assertIn("0 hits", self.cli("--index"))
 
+    def node_log(self, failures, *, scope="", time="3.11", other="private cause"):
+        count = len(failures)
+        rows = ["✖ suite (3ms)", f"ℹ tests {count + 1}", "ℹ suites 1", "ℹ pass 1",
+                f"ℹ fail {count}", "ℹ cancelled 0", "ℹ skipped 0", "ℹ todo 0", "ℹ duration_ms 10"]
+        if failures:
+            rows.extend(["", "✖ failing tests:"])
+        for at, name in failures:
+            rows.extend(["", "test at " + at, f"✖ {name} ({time}ms)", "  Error: " + other])
+        return "".join(scope + s + "\n" for s in rows)
+
+    def test_node_spec_duration_and_details_are_not_part_of_identity(self):
+        cases = [("file a.js:8:3", "a (7ms)"), ("b.js:1:3", "b")]
+        prev = self.path.with_name("previous.txt")
+        prev.write_text(self.node_log(cases), encoding="utf8")
+        self.path.write_text(self.node_log(cases[::-1], time="789", other="a new reason"), encoding="utf8")
+        report = self.cli("--node-spec", "--since", str(prev))
+        self.assertIn("new: 0 distinct", report)
+        self.assertIn("repeated: 2 distinct / 2 hits", report)
+        self.assertIn("file a.js:8:3", report)
+        self.assertIn("a (7ms)", report)
+        self.assertIn("C14 x1->1 (P18)", report)
+        self.assertIn("cause", report)
+        self.assertIn("new: ", self.cli("--since", str(prev)))
+        self.assertNotIn("new: 0 distinct", self.cli("--since", str(prev)))
+
+    def test_node_spec_location_and_name_both_matter(self):
+        prev = self.path.with_name("previous.txt")
+        prev.write_text(self.node_log([("a.js:1:1", "x"), ("b.js:1:1", "y")]), encoding="utf8")
+        self.path.write_text(self.node_log([("a.js:2:1", "x"), ("b.js:1:1", "z")]), encoding="utf8")
+        report = self.cli("--node-spec", "--since", str(prev), "--limit", "1", "--page", "2")
+        self.assertIn("new: 2 distinct", report)
+        self.assertIn("absent: 2 distinct", report)
+        self.assertIn("C18", report)
+        self.assertIn("P18", report)
+        self.assertIn("repeated: 0 distinct", report)
+
+    def test_node_spec_index_and_duplicate_counts(self):
+        cases = [(r"C:\dir\hidden.spec.js:3:15", "private name")]
+        prev = self.path.with_name("previous.txt")
+        prev.write_text(self.node_log(cases), encoding="utf8")
+        self.path.write_text(self.node_log(cases * 2).replace("✖", "\x1b[31m✖\x1b[0m"), encoding="utf8")
+        report = self.cli("--node-spec", "--index", "--since", str(prev))
+        self.assertIn("repeated: 1 distinct / 2 hits", report)
+        self.assertIn("C14 x1->2 (P14)", report)
+        for secret in ("private", "hidden", "suite (3ms)"):
+            self.assertNotIn(secret, report)
+        self.assertIn("private name", self.cli("--peek", "14:14", "--expect", report.split()[1]))
+
+    def test_node_spec_rejects_invalid_incomplete_or_joined_runs(self):
+        good = self.node_log([("private.js:8:4", "private")])
+        for bad in ("ERROR private", good + good, good.split("test at")[0],
+                    good.replace("ℹ fail 1", "ℹ fail 0"), good.replace("test at", "missing"),
+                    good.replace("3.11ms", "oops"), good.replace("ℹ cancelled 0", "ℹ cancelled 1"),
+                    good.replace("ℹ pass 1", "ℹ pass 2"), good.replace("✖ private", "✖ private\nnext")):
+            self.path.write_text(bad, encoding="utf8")
+            self.assertNotIn("private", self.cli("--node-spec", "--index", code=2))
+        prev = self.path.with_name("previous.txt")
+        prev.write_text("ERROR private", encoding="utf8")
+        self.path.write_text(good, encoding="utf8")
+        self.assertNotIn("private", self.cli("--node-spec", "--since", str(prev), code=2))
+        self.cli("--node-spec", "--after", "suite", code=2)
+        self.cli("--node-spec", "--lines", "1:1", code=2)
+
+    def test_node_spec_empty_failure_list_is_not_a_status(self):
+        self.path.write_text(self.node_log([]), encoding="utf8")
+        result = self.cli("--node-spec", "--index")
+        self.assertIn("status unknown", result)
+        self.assertIn("signals: 0 distinct", result)
+        self.path.write_text(self.node_log([]) + "✖ second run (4ms)\n", encoding="utf8")
+        self.cli("--node-spec", code=2)
+
+    def test_node_spec_accepts_skip_and_todo_in_totals(self):
+        sample = self.node_log([]).replace("ℹ tests 1", "ℹ tests 3")
+        sample = sample.replace("skipped 0", "skipped 1").replace("todo 0", "todo 1")
+        self.path.write_text(sample, encoding="utf8")
+        self.assertIn("signals: 0 distinct", self.cli("--node-spec"))
+
+    def test_node_spec_signal_gh_job_is_part_of_identity(self):
+        prev = self.path.with_name("previous.txt")
+        failure = [("app.js:4:8", "loading")]
+        prev.write_text(self.node_log(failure, scope="mac\tunit\t"), encoding="utf8")
+        self.path.write_text(self.node_log(failure, scope="linux\tunit\t"), encoding="utf8")
+        result = self.cli("--node-spec", "--gh", "--since", str(prev))
+        self.assertIn("new: 1 distinct", result)
+        self.assertIn("absent: 1 distinct", result)
+        self.assertIn("repeated: 0 distinct", result)
+
+    def test_node_spec_gh_single_step(self):
+        prefix = "ubuntu\tunit\t2026-12-29T11:30:11Z "
+        sample = self.node_log([("app.js:4:8", "loading")], scope=prefix)
+        self.path.write_text(sample, encoding="utf8")
+        self.assertIn("signals: 1 distinct", self.cli("--node-spec", "--gh"))
+        self.path.write_text(sample.replace("ubuntu", "mac", 1), encoding="utf8")
+        self.cli("--node-spec", "--gh", code=2)
+
+
+    def test_node_spec_location_name_boundary_survives_spaces(self):
+        cases = [("first.js:8:3", "second.js:1:3 example"), ("first.js:8:3 second.js:1:3", "example")]
+        self.path.write_text(self.node_log(cases), encoding="utf8")
+        self.assertIn("signals: 2 distinct", self.cli("--node-spec", "--index"))
+
     def test_missing_and_directories(self):
         self.path.unlink()
         self.assertNotIn(str(self.path),self.cli(code=2))

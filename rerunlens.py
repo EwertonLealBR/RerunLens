@@ -104,20 +104,85 @@ def scan(lines, after=None, *, gh=False):
     return hits, totals, start
 
 
-def compact(lines, label, baseline=None, limit=8, width=190, page=1, after=None, *, index=False, gh=False):
-    hits, totals, start = scan(lines, after, gh=gh)
+def node_failures(lines, gh):
+    """Index the final failure list of one complete Node spec report."""
+    error = "Expected one Node spec summary and matching failure locations. Try without --node-spec."
+    summary = ("tests", "suites", "pass", "fail", "cancelled", "skipped", "todo", "duration_ms")
+    counts = {}
+    totals = []
+    hits = {}
+    scope = None
+    footer = False
+    location = None
+    for n, raw in enumerate(lines, 1):
+        prefix, message = columns(raw, gh)
+        if scope is None:
+            scope = prefix
+        if prefix != scope:
+            raise ValueError("--node-spec requires one job and step per log.")
+        text = CI_TIME.sub("", message)
+        if text.startswith("ℹ tests ") or 0 < len(totals) < len(summary):
+            if len(totals) == len(summary):
+                raise ValueError(error)
+            field = summary[len(totals)]
+            key = "ℹ " + field + " "
+            value = text[len(key):]
+            pattern = r"[0-9]+(?:\.[0-9]+)?" if field == "duration_ms" else r"[0-9]{1,12}"
+            if not text.startswith(key) or not re.fullmatch(pattern, value):
+                raise ValueError(error)
+            if field != "duration_ms":
+                counts[field] = int(value)
+            totals.append(n)
+        elif text == "✖ failing tests:":
+            if footer or len(totals) != len(summary):
+                raise ValueError(error)
+            footer = True
+        elif footer:
+            if location is not None:
+                name, _, elapsed = text.rpartition(" (")
+                if not name.startswith("✖ ") or len(name) <= 2 or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?ms\)", elapsed):
+                    raise ValueError(error)
+                group = hits.setdefault((prefix, location, name[2:]), [n, 0])
+                group[1] += 1
+                location = None
+            elif text.startswith("test at "):
+                location = text[8:]
+                if not re.fullmatch(r".+:[0-9]+:[0-9]+", location):
+                    raise ValueError(error)
+            elif text.startswith("✖ "):
+                raise ValueError(error)
+        elif len(totals) == len(summary) and text.startswith(("✖ ", "✔ ", "▶ ")):
+            raise ValueError(error)
+    if (len(totals) != len(summary) or location is not None or counts["cancelled"]
+            or sum(counts[k] for k in ("pass", "fail", "skipped", "todo")) != counts["tests"]
+            or footer != bool(counts["fail"]) or sum(row[1] for row in hits.values()) != counts["fail"]):
+        raise ValueError(error)
+    return hits, totals, 0
+
+
+def compact(lines, label, baseline=None, limit=8, width=190, page=1, after=None, *, index=False, gh=False, node_spec=False):
+    if node_spec and after is not None:
+        raise ValueError("--node-spec requires a complete log without --after.")
+
+    def select(source):
+        return node_failures(source, gh) if node_spec else scan(source, after, gh=gh)
+
+    hits, totals, start = select(lines)
     rows = [f"Current {label} | {len(lines)} lines | status unknown; inspect runner exit separately."]
     if gh:
         rows.append("GitHub CLI: grouped by job, step and signal.")
+    if node_spec:
+        rows.append("Node spec: final failures by location and name only. Duration and cause ignored.")
     if after is not None:
         rows.append(f"Restricted to section after C{start} (last matching marker).")
     before = {}
     if baseline is not None:
         old_label, old_lines = baseline
-        before, _, old_start = scan(old_lines, after, gh=gh)
+        before, _, old_start = select(old_lines)
         if after is not None:
             rows.append(f"Previous section after P{old_start}.")
-        rows.append(f"Previous {old_label} | {len(old_lines)} lines | exact signal text only; absent does not mean fixed.")
+        key = "location and name only" if node_spec else "exact signal text only"
+        rows.append(f"Previous {old_label} | {len(old_lines)} lines | {key}; absent does not mean fixed.")
     groups = []
     if baseline is None:
         groups.append(("signals", list(hits), hits, "C"))
@@ -139,6 +204,11 @@ def compact(lines, label, baseline=None, limit=8, width=190, page=1, after=None,
             if title == "repeated":
                 qty = f" x{before[s][1]}->{count}"
             ref = f"{source}{number}{qty}"
+            if node_spec and title == "repeated":
+                ref += f" (P{before[s][0]})"
+            if node_spec and not index:
+                scope, location, name = s
+                s = scope + location + " | " + name
             rows.append(ref if index else f"{ref} {quoted(s, width)}")
     rows.append(f"Current summaries: {len(totals)}; {max(0,len(totals)-8)} not shown")
     selected = set(totals[-8:])
@@ -158,6 +228,7 @@ def main(argv=None):
     parser.add_argument("file", help="current text log")
     parser.add_argument("--since", metavar="OLD", help="previous log for comparison")
     parser.add_argument("--gh", action="store_true", help="read saved gh run view logs with tab-separated job and step labels")
+    parser.add_argument("--node-spec", action="store_true", help="compare final Node spec failures by location and name")
     parser.add_argument("--after", help="scan only after the last line containing this literal in each log")
     parser.add_argument("--limit", type=int, default=8, help="distinct signals per group (1 to 100)")
     parser.add_argument("--page", type=int, default=1, help="one-based signal page per group")
@@ -177,7 +248,7 @@ def main(argv=None):
     if preview and not opts.expect:
         parser.error("--peek needs --expect ID from the report")
     span = opts.peek if preview else opts.lines
-    if span is not None and (opts.gh or opts.after is not None or opts.since is not None or opts.page != 1 or opts.limit != 8):
+    if span is not None and (opts.node_spec or opts.gh or opts.after is not None or opts.since is not None or opts.page != 1 or opts.limit != 8):
         parser.error("Use one log without paging for line retrieval")
     try:
         label, lines = read_log(opts.file)
@@ -195,7 +266,7 @@ def main(argv=None):
             report = "\n".join(f"{n} {render(lines[n-1])}" for n in range(a,b+1))
         else:
             previous = read_log(opts.since) if opts.since is not None else None
-            report = compact(lines, label, previous, opts.limit, page=opts.page, after=opts.after, index=opts.index, gh=opts.gh)
+            report = compact(lines, label, previous, opts.limit, page=opts.page, after=opts.after, index=opts.index, gh=opts.gh, node_spec=opts.node_spec)
     except UnicodeDecodeError:
         parser.error("Expected a UTF-8 log.")
     except OSError:

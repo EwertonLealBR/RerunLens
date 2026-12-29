@@ -13,6 +13,8 @@ python -I -B "PATH/rerunlens.py" "CURRENT" --since "PREVIOUS" --index --limit 3
 
 For saved `gh run view --log` or `--log-failed` output, add `--gh` to the index only if each log has tab-separated job, step and message columns. Compare the same format across runs. A renamed step may look new. Do not fetch remote logs.
 
+For a single complete Node spec run per file, use `--node-spec` on the index to compare final failure locations and names. A repeated test can fail for a different reason. Compare both line references when authorized. Omit this flag for broader diagnostics, unsupported formats or cancelled runs.
+
 C refers to CURRENT and P to PREVIOUS. Stop at the index for positions-only requests or if excerpts are not cleared for sharing. For approved, sanitized excerpts, use the matching file and its own snapshot ID. A preview may expose private data.
 
 ```sh
