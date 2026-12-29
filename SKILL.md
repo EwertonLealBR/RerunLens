@@ -13,6 +13,8 @@ python -I -B "PATH/rerunlens.py" "CURRENT" --since "PREVIOUS" --index --limit 3
 
 For saved `gh run view --log` or `--log-failed` output, add `--gh` to the index only if each log has tab-separated job, step and message columns. Compare the same format across runs. A renamed step may look new. Do not fetch remote logs.
 
+For a complete English pytest report with ordinary Python node IDs, try `--pytest` on the index. Compare the same directory and test selection. FAILED and ERROR are separate. The same test can fail for different reasons. For interrupted runs, collection errors, unsupported IDs or inconsistent summaries, consult the original logs.
+
 For a single complete Node spec run per file, use `--node-spec` on the index to compare final failure locations and names. A repeated test can fail for a different reason. Compare both line references when authorized. Omit this flag for broader diagnostics, unsupported formats or cancelled runs.
 
 For a single ordinary cargo-nextest run per file with a complete Summary and final FAIL list, use `--nextest` instead of `--node-spec`. Compare the same target and features. A match identifies a binary and test name only. For unsupported statuses or incomplete runs, check the originals.

@@ -38,6 +38,18 @@ python -I -B rerunlens.py current.txt --lines 289:292
 
 C indica o arquivo atual e P o anterior. Consulte linhas P em previous.txt. Acrescente `--expect ID` com o identificador de 16 caracteres do arquivo correspondente para recusar uma leitura se ele mudou. Quando houver variação de tempo e uma lista final de falhas, use `--after "unexpected results:"` ou outro título literal. A leitura começa depois da última ocorrência em cada arquivo e preserva a numeração original. O comando falha se faltar o título. Essa opção exclui os erros anteriores ao título, então use apenas em seções comparáveis.
 
+### Quais testes mudaram no pytest?
+
+Um teste com falha pode gerar várias linhas de diagnóstico. Salve uma execução completa do [pytest](https://docs.pytest.org/en/stable/how-to/output.html) em inglês por arquivo, por exemplo com `python -m pytest -q -rfE --color=no`. Guarde os códigos de saída e compare a mesma seleção no mesmo diretório.
+
+~~~sh
+python -I -B rerunlens.py current.txt --since previous.txt --pytest --index
+~~~
+
+O programa compara a lista final de FAILED e ERROR pelo tipo de ocorrência e pelo identificador completo do teste, incluindo parâmetros simples. Se `test_read[a]` falhar duas vezes com exceções diferentes, ele aparece uma vez em repeated, com as duas referências de linha. Um ERROR na preparação ou limpeza fica separado de uma verificação marcada como FAILED. Confira a causa nos dois arquivos. Um teste pode sumir da lista por ter sido pulado.
+
+Testado com pytest 9.2. A contagem final deve bater com a lista. Use caminhos .py e identificadores sem espaços ou colchetes aninhados. Para erros de coleta, execuções interrompidas, saída extra após o resumo, formatos personalizados ou registros recusados, consulte o original e tente sem `--pytest`. Texto que imita o relatório pode enganar a leitura. Use `--gh` apenas com um trabalho e uma etapa. Omita `--after`.
+
 ### Foram os mesmos testes do Node que falharam?
 
 No [formato spec do Node](https://nodejs.org/api/test.html#test-reporters), o mesmo teste pode aparecer duas vezes e ter uma duração diferente a cada execução. Salve uma execução completa por arquivo, por exemplo com `node --test --test-reporter=spec`. Compare as listas finais de falhas.

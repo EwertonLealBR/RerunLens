@@ -38,6 +38,18 @@ python -I -B rerunlens.py current.txt --lines 289:292
 
 C means current, P means previous. Retrieve P lines from previous.txt. Add `--expect ID` using the corresponding 16-character snapshot ID to reject a changed log. If your runner prints unstable timings and then a failure list, use `--after "unexpected results:"` or another literal heading. Each scan starts after its last occurrence, preserving original line numbers. Missing headings fail the command. The section excludes earlier errors, so use it only for comparable sections.
 
+### Which pytest cases changed?
+
+One failing test can produce many diagnostic lines. Save one complete English [pytest report](https://docs.pytest.org/en/stable/how-to/output.html) per file, for example with `python -m pytest -q -rfE --color=no`. Keep the exit codes and compare the same selection from the same directory.
+
+~~~sh
+python -I -B rerunlens.py current.txt --since previous.txt --pytest --index
+~~~
+
+This compares the final FAILED and ERROR entries by outcome and full Python node ID, including simple parameters. If `test_read[a]` fails twice with different exceptions, it shows up once under repeated with two line references. An ERROR in setup or teardown is separate from a FAILED assertion. Check both logs for the cause. A test can disappear because it was skipped.
+
+Tested with pytest 9.2. The final counts must agree with the list. Use ordinary .py paths and IDs without spaces or nested brackets. For collection failures, stopped runs, extra output after the summary, custom reporters or rejected logs, read the original and try without `--pytest`. Report-like text can mislead the reader. Use `--gh` only for a single job and step. Omit `--after`.
+
 ### Did the same Node tests fail?
 
 With the [Node spec reporter](https://nodejs.org/api/test.html#test-reporters), a test may be listed twice and take a different time on each run. Save one complete run per file, for example with `node --test --test-reporter=spec`. Compare the final failure lists.

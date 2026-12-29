@@ -160,6 +160,67 @@ def node_failures(lines, gh):
     return hits, totals, 0
 
 
+# Only plain Python node IDs. A space-dash-space can belong to a
+# parameter, so reject a bracket that is still open at that separator.
+PY_ITEM = re.compile(r"(FAILED|ERROR) ([^\s:]+\.py(?:::[^\s:\[\]]+)+(?:\[[^\[\]\s]*\])?)(?: - .+)?")
+PY_COUNT = re.compile(r"([0-9]{1,12}) (failed|passed|errors?|skipped|xfailed|xpassed|warnings?|deselected)")
+PY_TIME = re.compile(r"[0-9]+(?:\.[0-9]+)?s(?: \([0-9]+:[0-9]{2}:[0-9]{2}\))?")
+
+
+def pytest_failures(lines, gh):
+    """Use one English pytest short summary, checked against its final counts."""
+    error = "Expected one pytest run with a complete FAILED/ERROR summary. Try without --pytest."
+    scope = None
+    heading = False
+    hits = {}
+    totals = []
+    observed = {"failed": 0, "error": 0}
+    for n, raw in enumerate(lines, 1):
+        prefix, message = columns(raw, gh)
+        if scope is None:
+            scope = prefix
+        if prefix != scope:
+            raise ValueError("--pytest requires one job and step per log.")
+        text = CI_TIME.sub("", message).rstrip()
+        if not text:
+            continue
+        if totals:
+            raise ValueError(error)
+        if re.fullmatch(r"=+ short test summary info =+", text):
+            if heading:
+                raise ValueError(error)
+            heading = True
+            continue
+        counts, _, duration = text.strip("= ").rpartition(" in ")
+        if PY_TIME.fullmatch(duration) and PY_COUNT.match(counts):
+            if (text.startswith("=") or text.endswith("=")) and not re.fullmatch(r"=+ .+ =+", text):
+                raise ValueError(error)
+            parsed = {}
+            for field in counts.split(", "):
+                part = PY_COUNT.fullmatch(field)
+                if not part:
+                    raise ValueError(error)
+                key = part[2].removesuffix("s")
+                if key in parsed:
+                    raise ValueError(error)
+                parsed[key] = int(part[1])
+            if not any(parsed.get(k) for k in ("failed", "passed", "error", "skipped", "xfailed", "xpassed")):
+                raise ValueError(error)
+            if any(parsed.get(k, 0) != v for k, v in observed.items()):
+                raise ValueError(error)
+            totals.append(n)
+        elif heading:
+            match = PY_ITEM.fullmatch(text)
+            if not match:
+                raise ValueError(error)
+            observed[match[1].lower()] += 1
+            group = hits.setdefault((prefix, match[1], match[2]), [n, 0])
+            group[1] += 1
+    if not totals or heading != bool(hits):
+        raise ValueError(error)
+    return hits, totals, 0
+
+
 # The final list is optional in nextest. Refuse a missing or incomplete
 # failure list rather than treating a shorter log as an improvement.
 NX_SUMMARY = re.compile(
@@ -219,13 +280,17 @@ def nextest_failures(lines, gh):
 
 
 
-def compact(lines, label, baseline=None, limit=8, width=190, page=1, after=None, *, index=False, gh=False, node_spec=False, nextest=False):
+def compact(lines, label, baseline=None, limit=8, width=190, page=1, after=None, *, index=False, gh=False, node_spec=False, nextest=False, pytest=False):
+    if pytest and (nextest or node_spec or after is not None):
+        raise ValueError("Use --pytest without --after, --node-spec or --nextest.")
     if nextest and (node_spec or after is not None):
         raise ValueError("Use --nextest without --after or --node-spec.")
     if node_spec and after is not None:
         raise ValueError("--node-spec requires a complete log without --after.")
 
     def select(source):
+        if pytest:
+            return pytest_failures(source, gh)
         if nextest:
             return nextest_failures(source, gh)
         return node_failures(source, gh) if node_spec else scan(source, after, gh=gh)
@@ -234,6 +299,8 @@ def compact(lines, label, baseline=None, limit=8, width=190, page=1, after=None,
     rows = [f"Current {label} | {len(lines)} lines | status unknown; inspect runner exit separately."]
     if gh:
         rows.append("GitHub CLI: grouped by job, step and signal.")
+    if pytest:
+        rows.append("pytest: final FAILED/ERROR by outcome and node ID only. Cause ignored.")
     if nextest:
         rows.append("Nextest: final FAIL by binary and test name only. Timing, order and cause ignored.")
     if node_spec:
@@ -247,6 +314,8 @@ def compact(lines, label, baseline=None, limit=8, width=190, page=1, after=None,
         if after is not None:
             rows.append(f"Previous section after P{old_start}.")
         key = "location and name only" if node_spec else "exact signal text only"
+        if pytest:
+            key = "outcome and node ID only"
         if nextest:
             key = "binary and test name only"
         rows.append(f"Previous {old_label} | {len(old_lines)} lines | {key}; absent does not mean fixed.")
@@ -271,9 +340,9 @@ def compact(lines, label, baseline=None, limit=8, width=190, page=1, after=None,
             if title == "repeated":
                 qty = f" x{before[s][1]}->{count}"
             ref = f"{source}{number}{qty}"
-            if (node_spec or nextest) and title == "repeated":
+            if (node_spec or nextest or pytest) and title == "repeated":
                 ref += f" (P{before[s][0]})"
-            if (node_spec or nextest) and not index:
+            if (node_spec or nextest or pytest) and not index:
                 scope, location, name = s
                 s = scope + location + " | " + name
             rows.append(ref if index else f"{ref} {quoted(s, width)}")
@@ -296,6 +365,7 @@ def main(argv=None):
     parser.add_argument("--since", metavar="OLD", help="previous log for comparison")
     parser.add_argument("--gh", action="store_true", help="read saved gh run view logs with tab-separated job and step labels")
     formats = parser.add_mutually_exclusive_group()
+    formats.add_argument("--pytest", action="store_true", help="compare final pytest FAILED/ERROR entries by outcome and node ID")
     formats.add_argument("--nextest", action="store_true", help="compare final cargo-nextest FAIL entries by binary and test name")
     formats.add_argument("--node-spec", action="store_true", help="compare final Node spec failures by location and name")
     parser.add_argument("--after", help="scan only after the last line containing this literal in each log")
@@ -317,7 +387,7 @@ def main(argv=None):
     if preview and not opts.expect:
         parser.error("--peek needs --expect ID from the report")
     span = opts.peek if preview else opts.lines
-    if span is not None and (opts.nextest or opts.node_spec or opts.gh or opts.after is not None or opts.since is not None or opts.page != 1 or opts.limit != 8):
+    if span is not None and (opts.pytest or opts.nextest or opts.node_spec or opts.gh or opts.after is not None or opts.since is not None or opts.page != 1 or opts.limit != 8):
         parser.error("Use one log without paging for line retrieval")
     try:
         label, lines = read_log(opts.file)
@@ -335,7 +405,7 @@ def main(argv=None):
             report = "\n".join(f"{n} {render(lines[n-1])}" for n in range(a,b+1))
         else:
             previous = read_log(opts.since) if opts.since is not None else None
-            report = compact(lines, label, previous, opts.limit, page=opts.page, after=opts.after, index=opts.index, gh=opts.gh, node_spec=opts.node_spec, nextest=opts.nextest)
+            report = compact(lines, label, previous, opts.limit, page=opts.page, after=opts.after, index=opts.index, gh=opts.gh, node_spec=opts.node_spec, nextest=opts.nextest, pytest=opts.pytest)
     except UnicodeDecodeError:
         parser.error("Expected a UTF-8 log.")
     except OSError:

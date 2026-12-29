@@ -497,6 +497,74 @@ class Lens(unittest.TestCase):
         self.path.mkdir()
         self.cli(code=2)
 
+    def test_pytest_matches_by_outcome_and_full_id_without_reasons(self):
+        old = self.path.with_name("before.txt")
+        title = "==== short test summary info ====\n"
+        old.write_text(title + "FAILED tests/a.py::test_id[01] - AssertionError: before\n"
+                       "ERROR tests/a.py::test_id[02]\n1 failed, 1 error in 1.23s\n")
+        self.path.write_text("E   AttributeError: noise\n" + title +
+                             "FAILED tests/a.py::test_id[02]\n"
+                             "FAILED tests/a.py::test_id[01] - PRIVATE (new reason)\n"
+                             "2 failed, 3 passed in 0.05s\n")
+        args = ("--pytest", "--since", str(old))
+        view = self.cli(*args, "--index")
+        self.assertIn("new: 1 distinct", view)
+        self.assertIn("repeated: 1 distinct", view)
+        self.assertIn("absent: 1 distinct", view)
+        self.assertIn("C4 x1->1 (P2)", view)
+        self.assertNotIn("test_id", view)
+        self.assertIn("C3", view)
+        self.assertIn("P3", view)
+        self.assertNotIn("PRIVATE", view)
+        self.assertIn("FAILED | tests/a.py::test_id[01]", self.cli(*args))
+
+    def test_pytest_incomplete_delimiters_and_partial_runs(self):
+        for text in ["=== 1 passed in 0.01s", "1 passed in 0.01s ==",
+                     "=== 1 failed in 0.1s\n=== 1 passed in 0.1s ===",
+                     "1 failed in 1s\n1 passed in 1s", "1 passed in 1s\n=== test session starts ===",
+                     "== short test summary info ==\nFAILED t.py::test_one\n1 failed in 1s ===",
+                     "== short test summary info ==\nERROR t.py::test_one\n1 failed in 1s"]:
+            with self.subTest(text=text):
+                self.path.write_text(text)
+                self.cli("--pytest", code=2)
+
+    def test_pytest_does_not_merge_call_and_teardown_or_different_parameters(self):
+        self.path.write_text("== short test summary info ==\n"
+                             "FAILED t.py::test_it[a] - body\nERROR t.py::test_it[a] - teardown\n"
+                             "FAILED t.py::test_it[b]\n2 failed, 1 error in 1s\n")
+        view = self.cli("--pytest", "--limit", "1", "--page", "2")
+        self.assertIn("signals: 3 distinct / 3 hits", view)
+        self.assertIn('C3 "ERROR | t.py::test_it[a]"', view)
+
+    def test_pytest_gh_prefix_timing_and_ansi(self):
+        prefix = "unit\ttest\t2026-12-21T10:10:10Z "
+        lines = ["=== short test summary info ===",
+                 "\x1b[31mFAILED\x1b[0m t.py::TestX::test_bad[1-2] - mismatch",
+                 "=== 1 failed, 1 skipped, 2 warnings in 90.42s (0:01:30) ==="]
+        self.path.write_text("\n".join(prefix + x for x in lines))
+        self.assertIn("test_bad[1-2]", self.cli("--pytest", "--gh"))
+        self.path.write_text(self.path.read_text().replace("unit", "other", 1))
+        self.cli("--pytest", "--gh", code=2)
+
+    def test_pytest_accepts_single_clean_run_and_rejects_unsupported_reports(self):
+        self.path.write_text("..s\n2 passed, 1 skipped in 0.01s\n")
+        self.assertIn("signals: 0 distinct", self.cli("--pytest"))
+        for args in [("--after","x"), ("--node-spec",), ("--nextest",), ("--lines","1:1")]:
+            self.cli("--pytest", *args, code=2)
+        heading = "= short test summary info =\n"
+        one = "FAILED t.py::test_it[a]\n"
+        total = "1 failed in 0.42s\n"
+        for report in ["", total, heading+one, heading+total, heading+one+one+total,
+                       heading+one+"1 error in 0.1s", heading+one+total+"new run",
+                       heading+"ERROR t.py\n1 error in 0.1s", heading+one+total+total,
+                       heading+"FAILED t.py::test_it[a - b]\n"+total,
+                       heading+one+"stopping after 1 failures\n"+total,
+                       "no tests ran in 0.01s", "1 passed in 1.0s\n1 passed in 1.0s",
+                       "1 failed in 0.4s\n1 passed in 1.1s", heading+one+"1 failed, 1 failed in 0.3s"]:
+            with self.subTest(report=report):
+                self.path.write_text(report)
+                self.cli("--pytest",code=2)
+
 
 if __name__ == "__main__":
     unittest.main()
