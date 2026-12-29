@@ -60,6 +60,26 @@ class Lens(unittest.TestCase):
         self.assertEqual(list(app.scan(data)[0]),data)
         self.assertEqual(app.scan(["ok 3 - error handling", "0 failed", "errorless", "test_x ... ok"])[0],{})
 
+    def test_rust_same_count_different_failures(self):
+        totals = "test result: FAILED. 9 passed; 1 failed; 0 ignored"
+        current = ["test alpha ... ok", "test beta ... FAILED", totals] + ["done"]*4
+        previous = ["test alpha ... FAILED", "test beta ... ok", totals]
+        r = app.compact(current, "now", ("old", previous))
+        self.assertIn('C2 "test beta ... FAILED"', r)
+        self.assertIn('P1 "test alpha ... FAILED"', r)
+        self.assertNotIn('C1 "', r)
+
+    def test_rust_uncaptured_failure(self):
+        line = "thread 'stream::test_roundtrip' (15240) panicked at src/lib.rs:12:4:"
+        older = "thread 'stream::test_alpha' panicked at src/lib.rs:26:5:"
+        hits, _, _ = app.scan(["test stream::test_roundtrip ... ", line, "FAILED", older])
+        self.assertEqual(list(hits), [line, "FAILED", older])
+
+    def test_jest_failure_names(self):
+        names = ["  ● Test suite failed to run", "  ● Chat › keeps the final argument"]
+        normal = ["  ● Console", "  ● Test suite passed", "  ● Reminder"]
+        self.assertEqual(list(app.scan(names+normal)[0]), names)
+
     def test_check_every_signal_page(self):
         data = ["FAIL test"+str(i) for i in range(300)] + ["end"]*3
         shown = []

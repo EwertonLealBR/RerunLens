@@ -14,8 +14,10 @@ SGR = re.compile(r"\x1b\[[0-9;:]*m")
 SIGNAL = re.compile(
     r"^\s*(?:not ok\b|[✖×❌]|--- FAIL:|FAIL(?:ED|URE)?\b|ERROR\b|FATAL\b|"
     r"panic:|Traceback \(|E\s{2,}|\[ERROR\]|AssertionError\b|"
+    r"thread '[^']+' (?:\(\d+\) )?panicked at\b|"
+    r"● (?:Test suite failed to run\b|.* › )|"
     r"\S+\.(?:ts|tsx)\(\d+,\d+\): error |\S+:\d+(?::\d+)?: error)"
-    r"|\.\.\. (?:FAIL|ERROR)\s*$|\b(?:error TS\d+|[a-z]+Error):|\b[1-9]\d* failed\b",
+    r"|\.\.\. (?:FAIL(?:ED)?|ERROR)\s*$|\b(?:error TS\d+|[a-z]+Error):|\b[1-9]\d* failed\b",
     re.I,
 )
 TOTAL = re.compile(
