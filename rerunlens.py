@@ -160,17 +160,82 @@ def node_failures(lines, gh):
     return hits, totals, 0
 
 
-def compact(lines, label, baseline=None, limit=8, width=190, page=1, after=None, *, index=False, gh=False, node_spec=False):
+# The final list is optional in nextest. Refuse a missing or incomplete
+# failure list rather than treating a shorter log as an improvement.
+NX_SUMMARY = re.compile(
+    r"Summary \[ *[0-9]+\.[0-9]+s\] +([0-9]{1,12}) tests? run: "
+    r"([0-9]{1,12}) passed(?: \(([0-9]{1,12}) slow\))?"
+    r"(?:, ([0-9]{1,12}) failed)?, [0-9]{1,12} skipped"
+)
+NX_FAIL = re.compile(
+    r"FAIL \[ *[0-9]+\.[0-9]+s\] +"
+    r"(?:\( *([0-9]{1,12})/([0-9]{1,12})\) +)?"
+    r"([^(\[\s]\S*) +(\S.*)"
+)
+
+
+def nextest_failures(lines, gh):
+    """Compare ordinary FAIL entries after a single cargo-nextest Summary."""
+    error = "Expected one nextest summary with a matching final FAIL list. Try without --nextest."
+    hits = {}
+    totals = []
+    scope = None
+    ordinals = set()
+    for n, raw in enumerate(lines, 1):
+        prefix, message = columns(raw, gh)
+        if scope is None:
+            scope = prefix
+        if prefix != scope:
+            raise ValueError("--nextest requires one job and step per log.")
+        text = CI_TIME.sub("", message).lstrip()
+        if text.startswith("Summary ["):
+            match = NX_SUMMARY.fullmatch(text)
+            if totals or not match:
+                raise ValueError(error)
+            tests, passed, slow, failed = map(int, match.groups("0"))
+            if passed + failed != tests or slow > passed:
+                raise ValueError(error)
+            totals.append(n)
+        elif totals and text.startswith("FAIL "):
+            match = NX_FAIL.fullmatch(text)
+            if not match:
+                raise ValueError(error)
+            index, count, binary, name = match.groups()
+            if count:
+                ordinal = int(index)
+                if int(count) != tests or not 1 <= ordinal <= tests or ordinal in ordinals:
+                    raise ValueError(error)
+                ordinals.add(ordinal)
+            key = (prefix, binary, name)
+            if key in hits:
+                raise ValueError(error)
+            hits[key] = [n, 1]
+        elif totals and (text.startswith(("Starting ", "Nextest run ID "))
+                         or re.match(r"(?!SLOW )[A-Z][A-Z0-9 +_-]{0,24} \[", text)):
+            raise ValueError(error)
+    if not totals or len(hits) != failed:
+        raise ValueError(error)
+    return hits, totals, 0
+
+
+
+def compact(lines, label, baseline=None, limit=8, width=190, page=1, after=None, *, index=False, gh=False, node_spec=False, nextest=False):
+    if nextest and (node_spec or after is not None):
+        raise ValueError("Use --nextest without --after or --node-spec.")
     if node_spec and after is not None:
         raise ValueError("--node-spec requires a complete log without --after.")
 
     def select(source):
+        if nextest:
+            return nextest_failures(source, gh)
         return node_failures(source, gh) if node_spec else scan(source, after, gh=gh)
 
     hits, totals, start = select(lines)
     rows = [f"Current {label} | {len(lines)} lines | status unknown; inspect runner exit separately."]
     if gh:
         rows.append("GitHub CLI: grouped by job, step and signal.")
+    if nextest:
+        rows.append("Nextest: final FAIL by binary and test name only. Timing, order and cause ignored.")
     if node_spec:
         rows.append("Node spec: final failures by location and name only. Duration and cause ignored.")
     if after is not None:
@@ -182,6 +247,8 @@ def compact(lines, label, baseline=None, limit=8, width=190, page=1, after=None,
         if after is not None:
             rows.append(f"Previous section after P{old_start}.")
         key = "location and name only" if node_spec else "exact signal text only"
+        if nextest:
+            key = "binary and test name only"
         rows.append(f"Previous {old_label} | {len(old_lines)} lines | {key}; absent does not mean fixed.")
     groups = []
     if baseline is None:
@@ -204,9 +271,9 @@ def compact(lines, label, baseline=None, limit=8, width=190, page=1, after=None,
             if title == "repeated":
                 qty = f" x{before[s][1]}->{count}"
             ref = f"{source}{number}{qty}"
-            if node_spec and title == "repeated":
+            if (node_spec or nextest) and title == "repeated":
                 ref += f" (P{before[s][0]})"
-            if node_spec and not index:
+            if (node_spec or nextest) and not index:
                 scope, location, name = s
                 s = scope + location + " | " + name
             rows.append(ref if index else f"{ref} {quoted(s, width)}")
@@ -228,7 +295,9 @@ def main(argv=None):
     parser.add_argument("file", help="current text log")
     parser.add_argument("--since", metavar="OLD", help="previous log for comparison")
     parser.add_argument("--gh", action="store_true", help="read saved gh run view logs with tab-separated job and step labels")
-    parser.add_argument("--node-spec", action="store_true", help="compare final Node spec failures by location and name")
+    formats = parser.add_mutually_exclusive_group()
+    formats.add_argument("--nextest", action="store_true", help="compare final cargo-nextest FAIL entries by binary and test name")
+    formats.add_argument("--node-spec", action="store_true", help="compare final Node spec failures by location and name")
     parser.add_argument("--after", help="scan only after the last line containing this literal in each log")
     parser.add_argument("--limit", type=int, default=8, help="distinct signals per group (1 to 100)")
     parser.add_argument("--page", type=int, default=1, help="one-based signal page per group")
@@ -248,7 +317,7 @@ def main(argv=None):
     if preview and not opts.expect:
         parser.error("--peek needs --expect ID from the report")
     span = opts.peek if preview else opts.lines
-    if span is not None and (opts.node_spec or opts.gh or opts.after is not None or opts.since is not None or opts.page != 1 or opts.limit != 8):
+    if span is not None and (opts.nextest or opts.node_spec or opts.gh or opts.after is not None or opts.since is not None or opts.page != 1 or opts.limit != 8):
         parser.error("Use one log without paging for line retrieval")
     try:
         label, lines = read_log(opts.file)
@@ -266,7 +335,7 @@ def main(argv=None):
             report = "\n".join(f"{n} {render(lines[n-1])}" for n in range(a,b+1))
         else:
             previous = read_log(opts.since) if opts.since is not None else None
-            report = compact(lines, label, previous, opts.limit, page=opts.page, after=opts.after, index=opts.index, gh=opts.gh, node_spec=opts.node_spec)
+            report = compact(lines, label, previous, opts.limit, page=opts.page, after=opts.after, index=opts.index, gh=opts.gh, node_spec=opts.node_spec, nextest=opts.nextest)
     except UnicodeDecodeError:
         parser.error("Expected a UTF-8 log.")
     except OSError:

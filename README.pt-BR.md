@@ -50,6 +50,18 @@ python -I -B rerunlens.py current.txt --since previous.txt --node-spec --index
 
 Este modo ignora duração, detalhes do erro e outros sinais. Guarde os códigos de saída dos testes. Testado no formato spec em inglês do Node 24. Requer um resumo intacto sem cancelamentos e uma localização e um título com duração por falha informada. Se houver recusa, retire `--node-spec` e consulte os sinais gerais. Combine com `--gh` apenas para um trabalho e uma etapa por arquivo. Omita `--after`.
 
+### Os mesmos testes de Rust falharam no nextest?
+
+Um teste pode terminar em 9º numa execução e em 27º na seguinte. Dois binários podem ter testes com o mesmo nome. Salve uma execução completa do [cargo-nextest](https://nexte.st/docs/reporting/) por arquivo, incluindo a saída de erro. Guarde o código de saída original. Compare a mesma suíte, plataforma e conjunto de recursos.
+
+~~~sh
+python -I -B rerunlens.py current.txt --since previous.txt --nextest --index
+~~~
+
+A comparação usa o identificador do binário e o nome completo do teste na lista final de `FAIL`. Ignora o progresso anterior a `Summary`, duração, ordem e causa da falha. As repetições apontam para os dois arquivos. Para ver nomes em logs sem dados sensíveis, remova `--index`. Uma falha pode sumir se o teste deixou de rodar.
+
+Use um resumo em inglês com falhas comuns e, opcionalmente, testes lentos aprovados. Mantenha a lista final ativa (`--final-status-level fail`). O total de falhas distintas deve coincidir com o resumo. Em execuções incompletas, novas tentativas, estouros de tempo, outros estados ou formatos não reconhecidos, remova `--nextest` e confira o original. Com `--gh`, use um único trabalho e etapa por arquivo. Não combine com `--node-spec` ou `--after`. Textos que imitam um relatório ainda podem confundir a leitura.
+
 ### Compare logs salvos do GitHub Actions
 
 Se você salvou a saída de [`gh run view --log` ou `--log-failed`](https://cli.github.com/manual/gh_run_view), use `--gh` no índice. O RerunLens só lê arquivos locais. Ele não executa o `gh` nem precisa de credenciais do GitHub.

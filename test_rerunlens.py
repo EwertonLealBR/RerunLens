@@ -417,6 +417,80 @@ class Lens(unittest.TestCase):
         self.path.write_text(self.node_log(cases), encoding="utf8")
         self.assertIn("signals: 2 distinct", self.cli("--node-spec", "--index"))
 
+    def test_nextest_compares_final_pairs_and_ignores_times(self):
+        old = self.path.with_name("old.txt")
+        old.write_text(
+            "     Summary [ 297.081s] 16383 tests run: 16381 passed (1 slow), 2 failed, 39 skipped\n"
+            "        SLOW [  34.460s] ( 7000/16383) lib slow_case\n"
+            "        FAIL [   0.002s] ( 7001/16383) binary first case\n"
+            "        FAIL [   0.040s] ( 7002/16383) crate::lib another_test\n")
+        self.path.write_text(
+            "        FAIL [   0.500s] (2/3) binary first case\n"
+            "     Summary [   0.700s] 3 tests run: 1 passed, 2 failed, 0 skipped\n"
+            "        FAIL [   0.020s] (1/3) other another_test\n"
+            "        FAIL [   0.500s] (2/3) binary first case\n"
+            "error: test run failed\n")
+        report = self.cli("--nextest", "--since", str(old))
+        self.assertIn('C3 "other | another_test"', report)
+        self.assertIn('C4 x1->1 (P3) "binary | first case"', report)
+        self.assertIn('P4 "crate::lib | another_test"', report)
+        self.assertIn("new: 1 distinct", report)
+        self.assertNotIn("slow_case", report)
+        self.assertNotIn("another_test", self.cli("--nextest", "--index", "--since", str(old)))
+
+    def test_nextest_empty_report_and_single_test(self):
+        self.path.write_text("     Summary [   0.100s] 0 tests run: 0 passed, 0 skipped\n")
+        self.assertIn("status unknown", self.cli("--nextest"))
+        self.path.write_text("     Summary [   0.100s] 1 test run: 0 passed, 1 failed, 0 skipped\n"
+                             "        FAIL [   1.000s] my-binary-id test1\n")
+        self.assertIn("signals: 1 distinct", self.cli("--nextest"))
+
+    def test_nextest_rejects_incomplete_and_uncertain_reports(self):
+        summary = "     Summary [  12.500s] 3 tests run: 2 passed, 1 failed, 0 skipped\n"
+        fail = "        FAIL [   0.010s] (2/3) lib private\n"
+        for log in (fail, summary, summary + fail * 2, (summary + fail) * 2,
+                    summary.replace("2 passed", "1 passed") + fail,
+                    summary.replace("3 tests", "3/4 tests") + fail,
+                    summary.replace("1 failed", "1 timed out") + fail,
+                    summary + fail.replace("2/3", "4/3"),
+                    summary + fail.replace("2/3", "2/5"),
+                    summary + fail.replace("2/3", "0/3"),
+                    summary + fail.replace("FAIL", "ABORT"),
+                    summary + fail + "        FAIL [broken\n",
+                    summary.replace("2 passed, 1 failed", "1 passed, 2 failed") + fail * 2):
+            with self.subTest(log=log):
+                self.path.write_text(log)
+                self.assertNotIn("private", self.cli("--nextest", "--index", code=2))
+        self.path.write_text(summary + fail)
+        for args in (("--node-spec",), ("--lines", "1:1"), ("--after", "Summary")):
+            self.cli("--nextest", *args, code=2)
+
+    def test_nextest_gh_scope_and_ansi(self):
+        header = "mac\tunit\t2026-12-29T01:02:03.000Z "
+        log = header + "     Summary [ 1.020s] 2 tests run: 1 passed, 1 failed, 0 skipped\n" + header + "        \x1b[31mFAIL\x1b[0m [ 0.011s] ( 1/2) lib private\n"
+        old = self.path.with_name("old.txt")
+        old.write_text(log.replace("mac", "linux"))
+        self.path.write_text(log)
+        r = self.cli("--nextest", "--gh", "--index", "--since", str(old))
+        self.assertIn("new: 1 distinct", r)
+        self.assertIn("absent: 1 distinct", r)
+        self.assertNotIn("private", r)
+        self.path.write_text(log.replace("unit", "other", 1))
+        self.cli("--nextest", "--gh", code=2)
+
+    def test_nextest_does_not_guess_at_stress_runs_or_invalid_slow_counts(self):
+        summary = "Summary [ 12.500s] 3 tests run: 2 passed (1 slow), 1 failed, 0 skipped\n"
+        fail = "FAIL [ 0.010s] (2/3) lib private\n"
+        for sample in (summary + "FAIL [ 0.010s] [2/3] (2/3) lib private\n",
+                       summary.replace("1 slow", "7 slow") + fail,
+                       summary + fail + "Starting 3 tests across 1 binary\n",
+                       summary + fail + "TIMEOUT [ 60.000s] (3/3) lib timeout\n",
+                       summary.replace("2 passed", "1 passed").replace("1 failed", "2 failed") +
+                       fail + fail.replace("private", "other")):
+            with self.subTest(sample=sample):
+                self.path.write_text(sample)
+                self.cli("--nextest", code=2)
+
     def test_missing_and_directories(self):
         self.path.unlink()
         self.assertNotIn(str(self.path),self.cli(code=2))

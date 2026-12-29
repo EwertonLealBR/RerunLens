@@ -50,6 +50,18 @@ python -I -B rerunlens.py current.txt --since previous.txt --node-spec --index
 
 This view ignores timing, error details and other signals. Keep the runner exit codes. Tested with the English Node 24 spec format. It requires an intact summary with no cancellations and one location and timed title per reported failure. If rejected, omit `--node-spec` to inspect the general signals. Use `--gh` only with a single job and step per file. Omit `--after`.
 
+### Did the same Rust tests fail in nextest?
+
+A test can finish 9th in one run and 27th in the next. A different binary can also have a test with the same name. Save one finished [cargo-nextest run](https://nexte.st/docs/reporting/) per file, including stderr. Keep the runner's exit status. Use the same suite, target and features.
+
+~~~sh
+python -I -B rerunlens.py current.txt --since previous.txt --nextest --index
+~~~
+
+This compares the binary ID and full test name in the final `FAIL` list. It ignores the progress lines before `Summary`, timing, order and failure cause. Repeated entries point to both files. Omit `--index` for names on sanitized logs. An absent failure can mean a skipped test.
+
+Use a plain English summary with ordinary failures and optionally slow passes. Keep final statuses enabled (`--final-status-level fail`). The number of distinct failures must match the summary. For incomplete runs, retries, timeouts, other statuses or unrecognized output, omit `--nextest` and inspect the original. Keep one job and step per file with `--gh`. Don't combine with `--node-spec` or `--after`. Text that mimics a report can still mislead the reader.
+
 ### Compare saved GitHub Actions logs
 
 If you saved output from [`gh run view --log` or `--log-failed`](https://cli.github.com/manual/gh_run_view), use `--gh` on the index. RerunLens reads local files only. It does not run `gh` or need GitHub credentials.

@@ -15,6 +15,8 @@ For saved `gh run view --log` or `--log-failed` output, add `--gh` to the index 
 
 For a single complete Node spec run per file, use `--node-spec` on the index to compare final failure locations and names. A repeated test can fail for a different reason. Compare both line references when authorized. Omit this flag for broader diagnostics, unsupported formats or cancelled runs.
 
+For a single ordinary cargo-nextest run per file with a complete Summary and final FAIL list, use `--nextest` instead of `--node-spec`. Compare the same target and features. A match identifies a binary and test name only. For unsupported statuses or incomplete runs, check the originals.
+
 C refers to CURRENT and P to PREVIOUS. Stop at the index for positions-only requests or if excerpts are not cleared for sharing. For approved, sanitized excerpts, use the matching file and its own snapshot ID. A preview may expose private data.
 
 ```sh
