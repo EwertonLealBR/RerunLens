@@ -251,6 +251,71 @@ class Lens(unittest.TestCase):
         self.assertIn(today,self.cli("--peek","1:1","--expect",result.split()[1]))
         self.assertFalse(app.scan(["2026-12-29T06:24:00.123Znot ok 1 - fixture"])[0])
 
+    def test_gh_keeps_jobs_and_steps_separate_across_reruns(self):
+        old = self.path.with_name("old.log")
+        then = "2026-12-28T12:00:00.1234567Z "
+        now = "2026-12-29T12:00:01Z "
+        old.write_bytes((f"linux\ttest\t{then}ERROR cart\n"
+                         f"windows\ttest\t{then}ERROR cart\n").encode())
+        self.path.write_bytes((f"linux\ttest\t\ufeff{now}ERROR cart\r\n"
+                               f"linux\ttest\t{now}ERROR cart\r\n"
+                               f"linux\tlint\t{now}ERROR cart\r\n"
+                               f"FAIL job\tERROR step\t{now}ok 5 - ready\r\n"
+                               f"linux\ttest\t{now}# fail 1\r\n").encode())
+        report = self.cli("--gh", "--since", str(old))
+        self.assertIn('C3 "linux\\tlint\\tERROR cart"', report)
+        self.assertIn('C1 x1->2 "linux\\ttest\\tERROR cart"', report)
+        self.assertIn('P2 "windows\\ttest\\tERROR cart"', report)
+        self.assertIn("new: 1 distinct / 1 hits", report)
+        self.assertIn("Current summaries: 1", report)
+        self.assertIn(now, self.cli("--peek","2:2","--expect",report.split()[1]))
+
+    def test_gh_missing_panic_location_and_unknown_step(self):
+        msg = "thread 'lease::renew' (123) panicked at src/lease.rs:294:9:"
+        line = "checks:tests\tUNKNOWN STEP\t2026-12-28T21:20:16.8832590Z " + msg
+        self.path.write_bytes((line + "\nplain\tstep\t--- FAIL: TestGo (0.00s)\n").encode())
+        report = self.cli("--gh", "--index")
+        self.assertIn("C1\nC2\n", report)
+        self.assertNotIn("lease", report)
+        self.assertNotIn("UNKNOWN", report)
+        self.assertNotIn("checks", report)
+
+    def test_actions_error_annotation_survives_cleanup_without_inventing_a_cause(self):
+        line = "##[error]Process completed with exit code 1."
+        messages = ["##[warning]example", "printed ##[error] example", line] + ["cleanup"] * 10
+        for gh in [False, True]:
+            prefix = "unit\tUNKNOWN STEP\t" if gh else ""
+            rows = [prefix + "2026-12-28T21:20:16Z " + s for s in messages]
+            report = app.compact(rows, "abc", index=True, gh=gh)
+            self.assertIn("signals: 1 distinct / 1 hits", report)
+            self.assertIn("\nC3\n", report)
+            self.assertIn("status unknown", report)
+            self.assertNotIn("exit code", report)
+
+    def test_gh_tap_priority_uses_message_only_and_preserves_tabs(self):
+        self.path.write_bytes(b"unit\tstep\tnot ok 2 - idea # TODO\n"
+                              b"unit\tstep\tERROR other\n"
+                              b"unit\t# TODO\tnot ok 4 - price\twith tax\n")
+        report = self.cli("--gh","--limit","1")
+        self.assertIn('C3 "unit\\t# TODO\\tnot ok 4 - price\\twith tax"', report)
+        self.assertIn("C1\n", self.cli("--gh","--index","--limit","1","--page","2"))
+
+    def test_gh_rejects_mixed_inputs_without_disclosing_lines(self):
+        old = self.path.with_name("before.txt")
+        old.write_bytes(b"hidden-error-message\n")
+        self.path.write_bytes(b"linux\ttest\tERROR old\n")
+        self.assertNotIn("hidden", self.cli("--gh","--since",str(old),code=2))
+        self.cli("--gh", "--lines","1:1",code=2)
+        for row in [b"prefix", b"a\tb", b"\tname\tmessage", b"a\t\tmessage"]:
+            self.path.write_bytes(b"linux\ttest\tERROR old\n" + row)
+            self.assertIn("job", self.cli("--gh",code=2))
+
+    def test_gh_after_does_not_match_step_label(self):
+        self.path.write_bytes(b"unit\tbuild\tERROR old\nunit\tbuild\tBEGIN\n"
+                              b"unit\tBEGIN\tERROR new\nunit\tBEGIN\t\n")
+        self.assertIn("C3", self.cli("--gh","--index","--after","BEGIN"))
+        self.assertIn("0 hits", self.cli("--index"))
+
     def test_missing_and_directories(self):
         self.path.unlink()
         self.assertNotIn(str(self.path),self.cli(code=2))

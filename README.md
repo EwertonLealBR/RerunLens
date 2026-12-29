@@ -38,6 +38,18 @@ python -I -B rerunlens.py current.txt --lines 289:292
 
 C means current, P means previous. Retrieve P lines from previous.txt. Add `--expect ID` using the corresponding 16-character snapshot ID to reject a changed log. If your runner prints unstable timings and then a failure list, use `--after "unexpected results:"` or another literal heading. Each scan starts after its last occurrence, preserving original line numbers. Missing headings fail the command. The section excludes earlier errors, so use it only for comparable sections.
 
+### Compare saved GitHub Actions logs
+
+If you saved output from [`gh run view --log` or `--log-failed`](https://cli.github.com/manual/gh_run_view), use `--gh` on the index. RerunLens reads local files only. It does not run `gh` or need GitHub credentials.
+
+~~~sh
+python -I -B rerunlens.py current.txt --since previous.txt --gh --index --limit 3
+~~~
+
+Each line needs a job name, a tab, a step name, a tab, then the message. Keep literal tabs and use the same format for both runs. A leading UTC timestamp in the message can change without creating a new signal. The same failure on Linux and Windows stays separate. If the step says `UNKNOWN STEP`, failures with that label in the same job can group together. Renamed jobs or steps can look new.
+
+Use `--after` to match the message only. Leave off `--gh` for `--peek` and `--lines` so you can see the original row. For plain logs from a downloaded archive, omit `--gh` entirely. A line starting with `##[error]` is a signal in either format. An exit code alone does not explain why a step failed.
+
 ### Use as a project skill
 
 Copy just [SKILL.md](SKILL.md) and [rerunlens.py](rerunlens.py) into a new folder in a trusted project. Leave existing skills untouched. You can also keep using the standalone command.

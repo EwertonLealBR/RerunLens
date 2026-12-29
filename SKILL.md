@@ -11,6 +11,8 @@ Resolve `rerunlens.py` beside this file. Use Python 3.11+ with quoted paths. Sta
 python -I -B "PATH/rerunlens.py" "CURRENT" --since "PREVIOUS" --index --limit 3
 ```
 
+For saved `gh run view --log` or `--log-failed` output, add `--gh` to the index only if each log has tab-separated job, step and message columns. Compare the same format across runs. A renamed step may look new. Do not fetch remote logs.
+
 C refers to CURRENT and P to PREVIOUS. Stop at the index for positions-only requests or if excerpts are not cleared for sharing. For approved, sanitized excerpts, use the matching file and its own snapshot ID. A preview may expose private data.
 
 ```sh

@@ -38,6 +38,18 @@ python -I -B rerunlens.py current.txt --lines 289:292
 
 C indica o arquivo atual e P o anterior. Consulte linhas P em previous.txt. Acrescente `--expect ID` com o identificador de 16 caracteres do arquivo correspondente para recusar uma leitura se ele mudou. Quando houver variação de tempo e uma lista final de falhas, use `--after "unexpected results:"` ou outro título literal. A leitura começa depois da última ocorrência em cada arquivo e preserva a numeração original. O comando falha se faltar o título. Essa opção exclui os erros anteriores ao título, então use apenas em seções comparáveis.
 
+### Compare logs salvos do GitHub Actions
+
+Se você salvou a saída de [`gh run view --log` ou `--log-failed`](https://cli.github.com/manual/gh_run_view), use `--gh` no índice. O RerunLens só lê arquivos locais. Ele não executa o `gh` nem precisa de credenciais do GitHub.
+
+~~~sh
+python -I -B rerunlens.py current.txt --since previous.txt --gh --index --limit 3
+~~~
+
+Cada linha precisa do nome do trabalho, uma tabulação, o nome da etapa, outra tabulação e a mensagem. Preserve as tabulações e use o mesmo formato nas duas execuções. Mudar o horário UTC no início da mensagem não cria um sinal novo. A mesma falha no Linux e no Windows fica separada. Se a etapa aparecer como `UNKNOWN STEP`, falhas com esse rótulo no mesmo trabalho podem ficar agrupadas. Renomear um trabalho ou etapa pode fazer a falha parecer nova.
+
+Com `--after`, a busca se limita à mensagem. Retire `--gh` ao usar `--peek` e `--lines` para ver a linha original. Em logs simples extraídos de um arquivo baixado, omita `--gh` desde o início. Uma linha que começa por `##[error]` é um sinal nos dois formatos. O código de saída sozinho não explica a causa da falha.
+
 ### Uso como skill no projeto
 
 Copie apenas [SKILL.md](SKILL.md) e [rerunlens.py](rerunlens.py) para uma nova pasta de um projeto confiável. Preserve as skills já existentes. Você também pode continuar usando o comando avulso.

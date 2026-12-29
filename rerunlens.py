@@ -15,7 +15,7 @@ CI_TIME = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:
 # These are search hints. A matching line is not necessarily a failed test.
 SIGNAL = re.compile(
     r"^\s*(?:not ok\b|[✖×❌]|--- FAIL:|FAIL(?:ED|URE)?\b|ERROR\b|FATAL\b|"
-    r"panic:|Traceback \(|E\s{2,}|\[ERROR\]|AssertionError\b|"
+    r"panic:|Traceback \(|E\s{2,}|(?:##)?\[ERROR\]|AssertionError\b|"
     r"thread '[^']+' (?:\(\d+\) )?panicked at\b|"
     r"● (?:Test suite failed to run\b|.* › )|"
     r"\S+\.(?:ts|tsx)\(\d+,\d+\): error |\S+:\d+(?::\d+)?: error)"
@@ -63,40 +63,58 @@ def quoted(line, width):
     return value[:width//2] + " ...[clipped]... " + value[-width//2:]
 
 
-def scan(lines, after=None):
+def columns(raw, gh):
+    line = SGR.sub("", raw)
+    if not gh:
+        return "", line
+    # gh run view prefixes each line with job and step, separated by tabs.
+    # Keep the scope in comparison keys, never in diagnostic matching.
+    parts = line.split("\t", 2)
+    if len(parts) != 3 or not parts[0].strip() or not parts[1].strip():
+        raise ValueError("--gh requires job, step and log text separated by tabs on each line.")
+    job, step, message = parts
+    return job + "\t" + step + "\t", message.removeprefix("\ufeff")
+
+
+def scan(lines, after=None, *, gh=False):
     hits = {}
     totals = []
     start = 0
     if after is not None:
         start = next((i+1 for i in range(len(lines)-1, -1, -1)
-                      if after in SGR.sub("", lines[i])), 0)
+                      if after in columns(lines[i], gh)[1]), 0)
         if start == 0 or start == len(lines):
             raise ValueError("Missing section marker or empty section in a log.")
     for n, raw in enumerate(lines[start:], start+1):
-        s = CI_TIME.sub("", SGR.sub("", raw))
+        prefix, message = columns(raw, gh)
+        s = CI_TIME.sub("", message)
         if TOTAL.search(s):
             totals.append(n)
         elif SIGNAL.search(s) or GO_LOCATION.match(s.lstrip()):
-            group = hits.setdefault(s, [n, 0])
+            group = hits.setdefault(prefix + s, [n, 0])
             group[1] += 1
     # Node reports a failed TODO as "not ok" too. Keep it and its details
     # available, but surface the actionable TAP headers before pagination.
-    headers = [s for s in hits if TAP_HEADER.match(s)]
-    if any(TAP_DIRECTIVE.search(s) for s in headers):
-        priority = {s: hits[s] for s in headers if not TAP_DIRECTIVE.search(s)}
+    def body(key):
+        return key.split("\t", 2)[2] if gh else key
+    headers = [s for s in hits if TAP_HEADER.match(body(s))]
+    if any(TAP_DIRECTIVE.search(body(s)) for s in headers):
+        priority = {s: hits[s] for s in headers if not TAP_DIRECTIVE.search(body(s))}
         hits = priority | hits
     return hits, totals, start
 
 
-def compact(lines, label, baseline=None, limit=8, width=190, page=1, after=None, *, index=False):
-    hits, totals, start = scan(lines, after)
+def compact(lines, label, baseline=None, limit=8, width=190, page=1, after=None, *, index=False, gh=False):
+    hits, totals, start = scan(lines, after, gh=gh)
     rows = [f"Current {label} | {len(lines)} lines | status unknown; inspect runner exit separately."]
+    if gh:
+        rows.append("GitHub CLI: grouped by job, step and signal.")
     if after is not None:
         rows.append(f"Restricted to section after C{start} (last matching marker).")
     before = {}
     if baseline is not None:
         old_label, old_lines = baseline
-        before, _, old_start = scan(old_lines, after)
+        before, _, old_start = scan(old_lines, after, gh=gh)
         if after is not None:
             rows.append(f"Previous section after P{old_start}.")
         rows.append(f"Previous {old_label} | {len(old_lines)} lines | exact signal text only; absent does not mean fixed.")
@@ -139,6 +157,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file", help="current text log")
     parser.add_argument("--since", metavar="OLD", help="previous log for comparison")
+    parser.add_argument("--gh", action="store_true", help="read saved gh run view logs with tab-separated job and step labels")
     parser.add_argument("--after", help="scan only after the last line containing this literal in each log")
     parser.add_argument("--limit", type=int, default=8, help="distinct signals per group (1 to 100)")
     parser.add_argument("--page", type=int, default=1, help="one-based signal page per group")
@@ -158,7 +177,7 @@ def main(argv=None):
     if preview and not opts.expect:
         parser.error("--peek needs --expect ID from the report")
     span = opts.peek if preview else opts.lines
-    if span is not None and (opts.after is not None or opts.since is not None or opts.page != 1 or opts.limit != 8):
+    if span is not None and (opts.gh or opts.after is not None or opts.since is not None or opts.page != 1 or opts.limit != 8):
         parser.error("Use one log without paging for line retrieval")
     try:
         label, lines = read_log(opts.file)
@@ -176,7 +195,7 @@ def main(argv=None):
             report = "\n".join(f"{n} {render(lines[n-1])}" for n in range(a,b+1))
         else:
             previous = read_log(opts.since) if opts.since is not None else None
-            report = compact(lines, label, previous, opts.limit, page=opts.page, after=opts.after, index=opts.index)
+            report = compact(lines, label, previous, opts.limit, page=opts.page, after=opts.after, index=opts.index, gh=opts.gh)
     except UnicodeDecodeError:
         parser.error("Expected a UTF-8 log.")
     except OSError:
