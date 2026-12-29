@@ -1,0 +1,139 @@
+import contextlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import rerunlens as app
+
+
+class Lens(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "current run.txt"
+        self.path.write_bytes(b"ok 1\r\nERROR broken\r\nend\r\n")
+
+    def cli(self, *args, code=0):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                status = app.main([str(self.path), *args])
+            except SystemExit as e:
+                status = e.code
+        self.assertEqual(status, code, err.getvalue())
+        if code:
+            self.assertEqual(out.getvalue(), "")
+            return err.getvalue()
+        self.assertEqual(err.getvalue(), "")
+        return out.getvalue()
+
+    def test_snapshot_and_unchanged_file(self):
+        before = self.path.read_bytes()
+        label = self.cli().split()[1]
+        self.assertEqual(self.cli("--lines","2:2","--expect",label), '2 "ERROR broken"\n')
+        self.assertEqual(self.path.read_bytes(), before)
+        self.path.write_bytes(before.replace(b"\r\n", b"\n"))
+        self.assertIn("Snapshot changed", self.cli("--expect",label,code=2))
+
+    def test_color_and_counts(self):
+        old = self.path.with_name("previous.txt")
+        old.write_bytes(b"ERROR old\nERROR broken\nERROR broken\n")
+        self.path.write_bytes(b"\x1b[31mERROR broken\x1b[0m\nFAIL new\n")
+        r = self.cli("--since",str(old))
+        for item in ['C1 x2->1 "ERROR broken"', 'P1 "ERROR old"', 'C2 "FAIL new"',
+                     'new: 1 distinct','repeated: 1 distinct','absent: 1 distinct','absent does not mean fixed']:
+            self.assertIn(item, r)
+        self.assertNotIn("\x1b",r)
+
+    def test_unrecognized_and_zero_tests(self):
+        r = app.compact(["custom output","no tests ran in 0.01s"],"123")
+        self.assertIn("status unknown",r)
+        self.assertIn("Current summaries: 1",r)
+        self.assertIn("0 hits",r)
+
+    def test_failure_signals(self):
+        data = ["not ok 3 - parse", "--- FAIL: TestGo (0s)", "FAIL test", "✖ task",
+                "x.ts(1,2): error TS2322: invalid", "E   AssertionError: value",
+                "FAILED test_x.py::test_y", "test_t (T) ... ERROR", "ValueError: bad", "[ERROR] broken"]
+        self.assertEqual(list(app.scan(data)[0]),data)
+        self.assertEqual(app.scan(["ok 3 - error handling", "0 failed", "errorless", "test_x ... ok"])[0],{})
+
+    def test_check_every_signal_page(self):
+        data = ["FAIL test"+str(i) for i in range(300)] + ["end"]*3
+        shown = []
+        for page in range(1,39):
+            r = app.compact(data,"123",page=page)
+            shown.extend(int(s.split()[0][1:]) for s in r.splitlines() if s.startswith("C") and '"FAIL' in s)
+        self.assertEqual(shown, list(range(1,301)))
+        with self.assertRaises(ValueError):
+            app.compact(data,"123",page=39)
+
+    def test_last_section_only(self):
+        self.path.write_bytes(b"marker\nERROR stale\nmarker\nFAILED current\n")
+        out = self.cli("--after","marker")
+        self.assertNotIn("stale",out)
+        self.assertIn('C4 "FAILED current"',out)
+        self.assertIn("after C3",out)
+        self.cli("--after","stale?",code=2)
+        self.cli("--after","current",code=2)
+        self.cli("--after","  ",code=2)
+
+    def test_old_section_must_exist(self):
+        old = self.path.with_name("before.txt")
+        old.write_bytes(b"another test\n")
+        self.cli("--since",str(old),"--after","ok",code=2)
+
+    def test_bounds(self):
+        for rows in ["0:1","3:2","1:4","-1:1","02:3","two","1:1:1",""]:
+            self.cli("--lines",rows,code=2)
+        self.cli("--lines","1:1","--since",str(self.path),code=2)
+        self.cli("--lines","2:3","--after","ok",code=2)
+        self.cli("--limit","0",code=2)
+        self.cli("--limit","101",code=2)
+        self.cli("--page","0",code=2)
+        self.path.write_bytes(b"line\n"*201)
+        self.cli("--lines","1:201",code=2)
+        self.assertEqual(len(self.cli("--lines","1:200").splitlines()),200)
+
+    def test_no_truncated_input(self):
+        with patch.object(app,"CAP",5):
+            self.cli(code=2)
+        with patch.object(app,"MAX_ROWS",2):
+            self.cli(code=2)
+        for data in (b"", b"\x00", b"\xff", b"\xef\xbb\xbf"):
+            self.path.write_bytes(data)
+            self.cli(code=2)
+
+    def test_escaped_full_line_roundtrip(self):
+        line = "ERROR " + "ação"*300 + "\x1b[31m\u202eend"
+        self.path.write_bytes(line.encode("utf8"))
+        self.assertIn("[clipped]",self.cli())
+        shown = self.cli("--lines","1:1")
+        self.assertTrue(shown.isascii())
+        self.assertEqual(json.loads(shown[2:]),line)
+
+    def test_many_summaries(self):
+        r = app.compact(["# tests 4"]*20,"abc")
+        self.assertIn("20; 12 not shown",r)
+        self.assertNotIn("C12 ",r)
+        self.assertIn("C13 ",r)
+
+    def test_full_demo(self):
+        from demo import demo
+        summary, context = demo()
+        self.assertIn('C290 "not ok 290 - keep multiline note"', summary)
+        self.assertIn('P309 "not ok 309 - export invoice"', summary)
+        self.assertIn('C20 x1->1 "not ok 20 - price rounding"', summary)
+        self.assertIn('291 "  expected two lines, received one"', context)
+
+    def test_missing_and_directories(self):
+        self.path.unlink()
+        self.assertNotIn(str(self.path),self.cli(code=2))
+        self.path.mkdir()
+        self.cli(code=2)
+
+
+if __name__ == "__main__":
+    unittest.main()
